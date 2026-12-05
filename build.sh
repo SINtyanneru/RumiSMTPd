@@ -8,7 +8,7 @@ mvn clean package
 rm -rf build
 mkdir -p build/plugin/DMARC build/plugin/FS_VBOX
 
-cp API/target/api-*.jar build/
+#CoreはAPI・依存込みのFatJarなので、これ1つで起動できる
 cp Core/target/core-*.jar build/
 cp plugin/DMARC/target/dmarc-*.jar build/plugin/DMARC/
 cp plugin/FS_VBOX/target/fs_vbox-*.jar build/plugin/FS_VBOX/

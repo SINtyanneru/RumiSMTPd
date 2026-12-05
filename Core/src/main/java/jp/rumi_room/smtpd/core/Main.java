@@ -66,7 +66,7 @@ public class Main {
 				if (main_class_name.isEmpty()) continue;
 
 				//jarを読み込んでメインクラスを実行
-				URLClassLoader loader = new URLClassLoader(new URL[] { jar_path.get().toFile().toURI().toURL() }, Main.class.getClass().getClassLoader());
+				URLClassLoader loader = new URLClassLoader(new URL[] { jar_path.get().toFile().toURI().toURL() }, Main.class.getClassLoader());
 				try {
 					Object main_class_obj = loader.loadClass(main_class_name.get()).getDeclaredConstructor().newInstance();
 					if ((main_class_obj instanceof PluginEntryPoint) == false) {
