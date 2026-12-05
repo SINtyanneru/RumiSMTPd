@@ -10,8 +10,7 @@
 	<modules>
 		<module>API</module>
 		<module>Core</module>
-		<module>DMARC</module>
-		<module>FS_VBOX</module>
+		<module>plugin</module>
 	</modules>
 
 	<properties>
