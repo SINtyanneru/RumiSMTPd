@@ -2,64 +2,119 @@ package jp.rumi_room.smtpd.core.SMTP;
 
 import java.io.*;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.*;
+
+import jp.rumi_room.smtpd.api.Event.EventType.SMTPConnectEvent;
+import jp.rumi_room.smtpd.api.Event.EventType.SMTPDisconnectEvent;
+import jp.rumi_room.smtpd.api.Event.EventType.SMTPReceiveEvent;
+import jp.rumi_room.smtpd.api.Internal.CoreAPI;
+import jp.rumi_room.smtpd.api.Mailbox.MailboxProvider;
+import jp.rumi_room.smtpd.api.Type.Plugin;
+import jp.rumi_room.smtpd.core.Main;
+import su.rumishistem.rumi_java_logger.SeverityLevel;
 
 public class TransferHandler {
 	private final long MAX_SIZE = 524288000;
+	//1行の最大文字数（ISO-8859-1なので文字数＝バイト数）
+	private final static int MAX_LINE = 1000;
 
 	private final Socket socket;
 	private final BufferedReader in;
 	private final BufferedWriter out;
 
+	private String mail_from;
+	private List<String> rcpt_list;
+	private String message_id;
+	private String authenticated_user;
+
 	public TransferHandler(Socket socket) throws IOException {
 		this.socket = socket;
 		this.in = new BufferedReader(new InputStreamReader(socket.getInputStream(), "ISO-8859-1"));
 		this.out = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), "ISO-8859-1"));
+		this.rcpt_list = new ArrayList<String>();
 	}
 
-	public void start() throws IOException{
+	public void start() throws IOException {
 		socket.setSoTimeout(5 * 60 * 1000);
 
-		send("220 ESMTP RumiSMTPd zhunbi okke-");
+		fire_connect();
+		try {
+			send("220 ESMTP RumiSMTPd zhunbi okke-");
 
-		String line;
-		while ((line = in.readLine()) != null) {
-			String[] parts = line.split(" ");
-			String command = parts[0].toUpperCase();
-
-			switch (command) {
-				case "HELO": {
-					send("250 joukoso");
-					break;
+			String line;
+			while ((line = in.readLine()) != null) {
+				if (line.length() > MAX_LINE) {
+					send("500 Line too long");
+					continue;
 				}
 
-				case "EHLO": {
-					send("250-SIZE " + MAX_SIZE);
-					send("250 RumiSMTPd");
-					break;
-				}
+				String[] parts = line.split(" ");
+				String command = parts[0].toUpperCase();
 
-				case "QUIT": {
-					send("221 sainala");
-					break;
-				}
+				switch (command) {
+					case "HELO": {
+						reset_transaction();
+						send("250 joukoso");
+						break;
+					}
 
-				case "MAIL": {
-					break;
-				}
+					case "EHLO": {
+						reset_transaction();
+						send("250-SIZE " + MAX_SIZE);
+						if (CoreAPI.mailbox_provider != null) {
+							send("250-AUTH PLAIN LOGIN");
+						}
+						send("250 RumiSMTPd");
+						break;
+					}
 
-				case "RCPT": {
-					break;
-				}
+					case "AUTH": {
+						handle_auth(parts);
+						break;
+					}
 
-				case "DATA": {
-					break;
-				}
+					case "MAIL": {
+						handle_mail(line);
+						break;
+					}
 
-				default: {
-					send("502 nani ittenda omae, korosuzo.");
-					break;
+					case "RCPT": {
+						handle_rcpt(line);
+						break;
+					}
+
+					case "DATA": {
+						if (handle_data() == false) return;
+						break;
+					}
+
+					case "RSET": {
+						reset_transaction();
+						send("250 OK");
+						break;
+					}
+
+					case "NOOP": {
+						send("250 OK");
+						break;
+					}
+
+					case "QUIT": {
+						send("221 sainala");
+						return;
+					}
+
+					default: {
+						send("502 nani ittenda omae, korosuzo.");
+						break;
+					}
 				}
 			}
+		} finally {
+			fire_disconnect();
+			socket.close();
 		}
 	}
 
@@ -69,5 +124,321 @@ public class TransferHandler {
 	private void send(String text) throws IOException {
 		out.write(text + "\r\n");
 		out.flush();
+	}
+
+	private void reset_transaction() {
+		mail_from = null;
+		rcpt_list.clear();
+		message_id = null;
+	}
+
+	/**
+	 * "FROM:<addr>" 形式からアドレスを取り出す（形式が違えばnull）
+	 */
+	private String parse_path(String line, String prefix) {
+		String upper = line.toUpperCase();
+		int pos = upper.indexOf(prefix);
+		if (pos < 0) return null;
+		int start = line.indexOf('<', pos);
+		int end = line.indexOf('>', pos);
+		if (start < 0 || end < start) return null;
+		return line.substring(start + 1, end);
+	}
+
+	private void handle_mail(String line) throws IOException {
+		String addr = parse_path(line, "FROM:");
+		if (addr == null) {
+			send("501 Syntax: MAIL FROM:<address>");
+			return;
+		}
+
+		//SIZE=宣言の確認
+		String upper = line.toUpperCase();
+		int size_pos = upper.indexOf("SIZE=");
+		if (size_pos >= 0) {
+			String rest = line.substring(size_pos + 5).trim();
+			int space = rest.indexOf(' ');
+			if (space >= 0) rest = rest.substring(0, space);
+			long declared_size;
+			try {
+				declared_size = Long.parseLong(rest);
+			} catch (NumberFormatException ex) {
+				send("501 Syntax: SIZE=<bytes>");
+				return;
+			}
+			if (declared_size > MAX_SIZE) {
+				send("552 Message size exceeds fixed limit");
+				return;
+			}
+		}
+
+		mail_from = addr;
+		rcpt_list.clear();
+		message_id = UUID.randomUUID().toString();
+		send("250 OK");
+	}
+
+	private void handle_rcpt(String line) throws IOException {
+		if (mail_from == null) {
+			send("503 Error: need MAIL command");
+			return;
+		}
+
+		String addr = parse_path(line, "TO:");
+		if (addr == null) {
+			send("501 Syntax: RCPT TO:<address>");
+			return;
+		}
+
+		MailboxProvider provider = CoreAPI.mailbox_provider;
+		if (provider == null) {
+			send("451 Mailbox provider is not available");
+			return;
+		}
+
+		boolean ok;
+		try {
+			ok = provider.prepare_receive(addr, message_id);
+		} catch (Exception ex) {
+			ex.printStackTrace();
+			send("451 Mailbox provider error");
+			return;
+		}
+		if (ok == false) {
+			send("550 5.1.1 User unknown");
+			return;
+		}
+
+		rcpt_list.add(addr);
+		send("250 OK");
+	}
+
+	/**
+	 * DATA本体を受け取る。falseを返したらセッション終了（途中で切れた場合）
+	 */
+	private boolean handle_data() throws IOException {
+		if (mail_from == null || rcpt_list.isEmpty()) {
+			send("503 Error: need MAIL and RCPT commands");
+			return true;
+		}
+
+		send("354 End data with <CR><LF>.<CR><LF>");
+
+		File tmp = File.createTempFile("rumismtpd-", ".eml");
+		long size = 0;
+		boolean too_long = false;
+		boolean too_big = false;
+		boolean terminated = false;
+		try (BufferedOutputStream file_out = new BufferedOutputStream(new FileOutputStream(tmp))) {
+			String line;
+			while ((line = in.readLine()) != null) {
+				if (line.length() > MAX_LINE) {
+					//上限超過の行があっても"."までは読み切ってから断る
+					too_long = true;
+					continue;
+				}
+				if (line.equals(".")) {
+					terminated = true;
+					break;
+				}
+				if (line.startsWith(".")) line = line.substring(1);
+				size += line.length() + 2;
+				if (size > MAX_SIZE) {
+					//上限を超えた分は書かずに読み捨てる
+					too_big = true;
+					continue;
+				}
+				file_out.write(line.getBytes(StandardCharsets.ISO_8859_1));
+				file_out.write('\r');
+				file_out.write('\n');
+			}
+		}
+		if (terminated == false) {
+			tmp.delete();
+			return false;
+		}
+
+		if (too_long) {
+			tmp.delete();
+			reset_transaction();
+			send("500 Line too long");
+			return true;
+		}
+		if (too_big) {
+			tmp.delete();
+			reset_transaction();
+			send("552 Message size exceeds fixed limit");
+			return true;
+		}
+
+		byte[] data = Files.readAllBytes(tmp.toPath());
+		tmp.delete();
+
+		//受信イベントを配る（メールボックス側の失敗は451で再送させる）
+		boolean delivered = fire_receive(data);
+		reset_transaction();
+		if (delivered == false) {
+			send("451 Mailbox provider error");
+			return true;
+		}
+		send("250 OK");
+		return true;
+	}
+
+	/**
+	 * 受信イベントを全プラグインへ配る。
+	 * メールボックス提供プラグインのリスナーで失敗したらfalseを返す
+	 */
+	private boolean fire_receive(byte[] data) {
+		boolean delivered = true;
+		for (String recipient : rcpt_list) {
+			SMTPReceiveEvent event = new SMTPReceiveEvent(recipient, message_id, data);
+
+			//メールボックス提供プラグインへ先に渡す（保存の責任があるため）
+			Plugin provider_plugin = CoreAPI.plugin_table.get(CoreAPI.mailbox_provider_id);
+			if (provider_plugin != null && provider_plugin.smtp_event_listener().isPresent()) {
+				try {
+					provider_plugin.smtp_event_listener().get().on_receive(event);
+				} catch (Exception ex) {
+					ex.printStackTrace();
+					Main.logger.print(SeverityLevel.Error, "受信イベントでエラー: " + provider_plugin.id());
+					delivered = false;
+				}
+			}
+
+			//他のプラグインへも配る（失敗しても配送は止めない）
+			for (Plugin plugin : CoreAPI.plugin_table.values()) {
+				if (plugin.id().equals(CoreAPI.mailbox_provider_id)) continue;
+				if (plugin.smtp_event_listener().isEmpty()) continue;
+				try {
+					plugin.smtp_event_listener().get().on_receive(event);
+				} catch (Exception ex) {
+					ex.printStackTrace();
+					Main.logger.print(SeverityLevel.Error, "受信イベントでエラー: " + plugin.id());
+				}
+			}
+		}
+		return delivered;
+	}
+
+	private void handle_auth(String[] parts) throws IOException {
+		MailboxProvider provider = CoreAPI.mailbox_provider;
+		if (provider == null) {
+			send("502 AUTH is not available");
+			return;
+		}
+		if (authenticated_user != null) {
+			send("503 Already authenticated");
+			return;
+		}
+		if (parts.length < 2) {
+			send("501 Syntax: AUTH <mechanism>");
+			return;
+		}
+
+		String mechanism = parts[1].toUpperCase();
+		String username = null;
+		String password = null;
+
+		if (mechanism.equals("PLAIN")) {
+			String encoded;
+			if (parts.length >= 3) {
+				encoded = parts[2];
+			} else {
+				send("334 ");
+				encoded = in.readLine();
+				if (encoded == null) return;
+			}
+			if (encoded.equals("*")) {
+				send("501 Authentication cancelled");
+				return;
+			}
+			String decoded;
+			try {
+				decoded = new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8);
+			} catch (IllegalArgumentException ex) {
+				send("501 Malformed authentication input");
+				return;
+			}
+			//形式は authzid \0 username \0 password
+			String[] field_list = decoded.split("\0", -1);
+			if (field_list.length != 3) {
+				send("501 Malformed authentication input");
+				return;
+			}
+			username = field_list[1];
+			password = field_list[2];
+		} else if (mechanism.equals("LOGIN")) {
+			String encoded_user;
+			if (parts.length >= 3) {
+				encoded_user = parts[2];
+			} else {
+				send("334 VXNlcm5hbWU6");
+				encoded_user = in.readLine();
+				if (encoded_user == null) return;
+			}
+			if (encoded_user.equals("*")) {
+				send("501 Authentication cancelled");
+				return;
+			}
+			send("334 UGFzc3dvcmQ6");
+			String encoded_pass = in.readLine();
+			if (encoded_pass == null) return;
+			if (encoded_pass.equals("*")) {
+				send("501 Authentication cancelled");
+				return;
+			}
+			try {
+				username = new String(Base64.getDecoder().decode(encoded_user), StandardCharsets.UTF_8);
+				password = new String(Base64.getDecoder().decode(encoded_pass), StandardCharsets.UTF_8);
+			} catch (IllegalArgumentException ex) {
+				send("501 Malformed authentication input");
+				return;
+			}
+		} else {
+			send("504 Unrecognized authentication type");
+			return;
+		}
+
+		boolean ok;
+		try {
+			ok = provider.authenticate(username, password);
+		} catch (Exception ex) {
+			ex.printStackTrace();
+			send("454 Authentication error");
+			return;
+		}
+		if (ok) {
+			authenticated_user = username;
+			send("235 Authentication successful");
+		} else {
+			send("535 Authentication failed");
+		}
+	}
+
+	private void fire_connect() {
+		SMTPConnectEvent event = new SMTPConnectEvent(socket.getRemoteSocketAddress().toString());
+		for (Plugin plugin : CoreAPI.plugin_table.values()) {
+			if (plugin.smtp_event_listener().isEmpty()) continue;
+			try {
+				plugin.smtp_event_listener().get().on_connect(event);
+			} catch (Exception ex) {
+				ex.printStackTrace();
+				Main.logger.print(SeverityLevel.Error, "接続イベントでエラー: " + plugin.id());
+			}
+		}
+	}
+
+	private void fire_disconnect() {
+		SMTPDisconnectEvent event = new SMTPDisconnectEvent(socket.getRemoteSocketAddress().toString());
+		for (Plugin plugin : CoreAPI.plugin_table.values()) {
+			if (plugin.smtp_event_listener().isEmpty()) continue;
+			try {
+				plugin.smtp_event_listener().get().on_disconnect(event);
+			} catch (Exception ex) {
+				ex.printStackTrace();
+				Main.logger.print(SeverityLevel.Error, "切断イベントでエラー: " + plugin.id());
+			}
+		}
 	}
 }

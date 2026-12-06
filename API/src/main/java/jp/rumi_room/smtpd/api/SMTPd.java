@@ -1,11 +1,13 @@
 package jp.rumi_room.smtpd.api;
 
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 
 import jp.rumi_room.smtpd.api.Event.SMTPEventListener;
 import jp.rumi_room.smtpd.api.Internal.CoreAPI;
+import jp.rumi_room.smtpd.api.Mailbox.MailboxProvider;
 import jp.rumi_room.smtpd.api.Type.Plugin;
 
 public class SMTPd {
@@ -17,9 +19,34 @@ public class SMTPd {
 	 * (これをしないと動きません)
 	 */
 	public static void regist_plugin(String id, Optional<SMTPEventListener> smtp_event_listener) {
-		plugin_table.put(id, new Plugin(
-			id, smtp_event_listener
-		));
+		Plugin plugin = new Plugin(
+			id, smtp_event_listener, CoreAPI.loading_plugin_directory
+		);
+		plugin_table.put(id, plugin);
+		CoreAPI.plugin_table.put(id, plugin);
+	}
+
+	/**
+	 * メールボックス提供プラグインを登録します
+	 * (登録できるのは1つだけで、既に登録済みならfalseを返します)
+	 */
+	public static boolean regist_mailbox_provider(String id, MailboxProvider provider) {
+		synchronized (SMTPd.class) {
+			if (CoreAPI.mailbox_provider != null) return false;
+			CoreAPI.mailbox_provider = provider;
+			CoreAPI.mailbox_provider_id = id;
+			return true;
+		}
+	}
+
+	/**
+	 * プラグインのディレクトリを取得します
+	 * (設定ファイルやデータ置き場はここに置いてください)
+	 */
+	public static Optional<Path> plugin_directory(String id) {
+		Plugin plugin = plugin_table.get(id);
+		if (plugin == null) return Optional.empty();
+		return Optional.ofNullable(plugin.directory());
 	}
 
 	/**

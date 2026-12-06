@@ -97,7 +97,9 @@ public class Main {
 
 					//プラグイン起動
 					PluginEntryPoint entry = (PluginEntryPoint) main_class_obj;
+					CoreAPI.loading_plugin_directory = path;
 					entry.start();
+					CoreAPI.loading_plugin_directory = null;
 
 					logger.print(SeverityLevel.Ok, "ﾌﾟﾗｸﾞｲﾝを読み込みました: " + jar_path.get());
 
