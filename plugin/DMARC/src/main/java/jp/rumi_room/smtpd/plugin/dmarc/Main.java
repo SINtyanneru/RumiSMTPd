@@ -166,6 +166,8 @@ public class Main implements PluginEntryPoint{
 
 	/**
 	 * dkim.conf（domain= / selector= / key=鍵ファイル名）があれば署名を有効化する。
+	 * 空行で区切って複数ドメイン分を書ける。key=省略時は dkim-<domain>.key
+	 * （1件だけのときは従来どおり dkim.key）。
 	 * 鍵ファイルが無ければ生成して保存し、DNSへ載せるレコードをログに出す。
 	 */
 	private void load_dkim_signer() {
@@ -179,51 +181,76 @@ public class Main implements PluginEntryPoint{
 		}
 
 		try {
-			String domain = null;
-			String selector = null;
-			String key_name = "dkim.key";
+			java.util.List<java.util.Map<String, String>> block_list = new java.util.ArrayList<>();
+			java.util.Map<String, String> block = new java.util.HashMap<>();
 			for (String line : Files.readAllLines(conf_path)) {
 				String trimmed = line.trim();
-				if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
+				if (trimmed.isEmpty()) {
+					if (block.isEmpty() == false) {
+						block_list.add(block);
+						block = new java.util.HashMap<>();
+					}
+					continue;
+				}
+				if (trimmed.startsWith("#")) continue;
 				int eq = trimmed.indexOf('=');
 				if (eq < 0) continue;
-				String name = trimmed.substring(0, eq).trim();
-				String value = trimmed.substring(eq + 1).trim();
-				if (name.equals("domain")) domain = value;
-				else if (name.equals("selector")) selector = value;
-				else if (name.equals("key")) key_name = value;
+				block.put(trimmed.substring(0, eq).trim(), trimmed.substring(eq + 1).trim());
 			}
-			if (domain == null || selector == null) {
-				SMTPd.log_print_failed(ID, "dkim.confにdomain/selectorがありません");
+			if (block.isEmpty() == false) block_list.add(block);
+			if (block_list.isEmpty()) {
+				SMTPd.log_print_failed(ID, "dkim.confに設定がありません");
 				return;
 			}
 
-			Path key_path = dir.resolve(key_name);
-			PrivateKey key;
-			String public_base64;
-			if (Files.exists(key_path)) {
-				key = DkimSigner.load_key(key_path);
-				public_base64 = public_key_base64(key_path, key);
-			} else {
-				KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
-				gen.initialize(2048);
-				KeyPair pair = gen.generateKeyPair();
-				key = pair.getPrivate();
-				String pem = "-----BEGIN PRIVATE KEY-----\n"
-					+ Base64.getMimeEncoder(64, new byte[] { '\n' }).encodeToString(key.getEncoded())
-					+ "\n-----END PRIVATE KEY-----\n";
-				Files.writeString(key_path, pem);
-				public_base64 = Base64.getEncoder().encodeToString(pair.getPublic().getEncoded());
-				SMTPd.log_print_ok(ID, "DKIM鍵を生成しました: " + key_name);
+			java.util.Map<String, DkimSigner> signer_map = new java.util.HashMap<>();
+			for (java.util.Map<String, String> entry : block_list) {
+				String domain = entry.get("domain");
+				String selector = entry.get("selector");
+				if (domain == null || selector == null) {
+					SMTPd.log_print_failed(ID, "dkim.confにdomain/selectorが無いブロックがあります");
+					continue;
+				}
+				String key_name = entry.get("key");
+				if (key_name == null) key_name = block_list.size() == 1 ? "dkim.key" : "dkim-" + domain + ".key";
+
+				Path key_path = dir.resolve(key_name);
+				PrivateKey key;
+				String public_base64;
+				if (Files.exists(key_path)) {
+					key = DkimSigner.load_key(key_path);
+					public_base64 = public_key_base64(key_path, key);
+				} else {
+					KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
+					gen.initialize(2048);
+					KeyPair pair = gen.generateKeyPair();
+					key = pair.getPrivate();
+					String pem = "-----BEGIN PRIVATE KEY-----\n"
+						+ Base64.getMimeEncoder(64, new byte[] { '\n' }).encodeToString(key.getEncoded())
+						+ "\n-----END PRIVATE KEY-----\n";
+					Files.writeString(key_path, pem);
+					public_base64 = Base64.getEncoder().encodeToString(pair.getPublic().getEncoded());
+					SMTPd.log_print_ok(ID, "DKIM鍵を生成しました: " + key_name);
+				}
+
+				DkimSigner signer = new DkimSigner(domain, selector, key);
+				signer_map.put(domain.toLowerCase(), signer);
+				String k = signer.algo().equals("ed25519-sha256") ? "ed25519" : "rsa";
+				SMTPd.log_print_info(ID, "DKIM署名有効: d=" + domain + " s=" + selector + " a=" + signer.algo());
+				SMTPd.log_print_info(ID, "DNSレコード: " + selector + "._domainkey." + domain + " TXT \"v=DKIM1; k=" + k + "; p=" + public_base64 + "\"");
+			}
+			if (signer_map.isEmpty()) {
+				SMTPd.log_print_failed(ID, "dkim.confから有効な署名設定を作れませんでした");
+				return;
 			}
 
-			DkimSigner signer = new DkimSigner(domain, selector, key);
 			boolean ok = SMTPd.regist_signer(ID, new MailSigner() {
 				@Override
 				public byte[] sign(String from, byte[] data) {
 					int at = from == null ? -1 : from.lastIndexOf('@');
-					String from_domain = at >= 0 ? from.substring(at + 1) : "";
-					if (from_domain.equalsIgnoreCase(signer.domain()) == false) return data;
+					String from_domain = at >= 0 ? from.substring(at + 1).toLowerCase() : "";
+					DkimSigner signer = signer_map.get(from_domain);
+					if (signer == null) return data;
 					try {
 						return signer.sign(data);
 					} catch (Exception ex) {
@@ -236,10 +263,6 @@ public class Main implements PluginEntryPoint{
 				SMTPd.log_print_failed(ID, "署名プラグインは登録済みです");
 				return;
 			}
-
-			String k = signer.algo().equals("ed25519-sha256") ? "ed25519" : "rsa";
-			SMTPd.log_print_info(ID, "DKIM署名有効: d=" + domain + " s=" + selector + " a=" + signer.algo());
-			SMTPd.log_print_info(ID, "DNSレコード: " + selector + "._domainkey." + domain + " TXT \"v=DKIM1; k=" + k + "; p=" + public_base64 + "\"");
 		} catch (Exception ex) {
 			ex.printStackTrace();
 			SMTPd.log_print_failed(ID, "DKIM署名の初期化に失敗: " + ex.getMessage());
