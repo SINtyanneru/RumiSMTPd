@@ -5,21 +5,27 @@ import javax.naming.*;
 import javax.naming.directory.*;
 
 public class DNS {
-	public static Optional<String> get_spf(String domain) {
+	/**
+	 * SPFレコード取得の結果。recordがnullならレコードなし（none）。
+	 * permerrorはv=spf1が2つ以上ある等の恒久エラー。
+	 */
+	public record SpfResult(String record, boolean permerror) {}
+
+	public static SpfResult get_spf(String domain) {
 		Optional<String[]> record_list = get_record(domain, "TXT");
-		if (record_list.isEmpty()) return Optional.empty();
+		if (record_list.isEmpty()) return new SpfResult(null, false);
 
 		String found = null;
 		for (String record : record_list.get()) {
 			//長いTXTは "\"前半\" \"後半\"" の形で来るので、引用符を外して繋ぐ
 			record = record.replace("\" \"", "").replace("\"", "");
 			if (record.toLowerCase().startsWith("v=spf1 ") || record.equalsIgnoreCase("v=spf1")) {
-				if (found != null) return Optional.empty(); //v=spf1が2つ以上はpermerror
+				if (found != null) return new SpfResult(null, true); //v=spf1が2つ以上はpermerror
 				found = record;
 			}
 		}
 
-		return Optional.ofNullable(found);
+		return new SpfResult(found, false);
 	}
 
 	public static Optional<String[]> get_a(String domain) {
@@ -46,7 +52,7 @@ public class DNS {
 		try {
 			DirContext ctx = new InitialDirContext(env);
 			try {
-				Attributes attrs = ctx.getAttributes("dns:///" + domain, new String[] { "TXT" });
+				Attributes attrs = ctx.getAttributes("dns:///" + domain, new String[] { type });
 				Attribute txt = attrs.get(type);
 				if (txt == null) return Optional.empty();
 

@@ -17,8 +17,17 @@ public class Main implements PluginEntryPoint{
 			Optional.of(new SMTPEventListener() {
 				@Override
 				public void on_mail_from(SMTPMailFromEvent e) {
-					String address_domain = e.mail_from.split("@")[1];
-					if (address_domain == null || address_domain.equals("")) {
+					String domain;
+					int at = e.mail_from.lastIndexOf('@');
+					if (at >= 0) {
+						domain = e.mail_from.substring(at + 1);
+					} else if (e.mail_from.isEmpty()) {
+						domain = e.helo_domain; //バウンスはHELOドメインでSPFを見る
+					} else {
+						e.deny();
+						return;
+					}
+					if (domain == null || domain.isEmpty()) {
 						e.deny();
 						return;
 					}
