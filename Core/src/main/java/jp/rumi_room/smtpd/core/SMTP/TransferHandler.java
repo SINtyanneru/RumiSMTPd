@@ -1,6 +1,7 @@
 package jp.rumi_room.smtpd.core.SMTP;
 
 import java.io.*;
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -8,6 +9,7 @@ import java.util.*;
 
 import jp.rumi_room.smtpd.api.Event.EventType.SMTPConnectEvent;
 import jp.rumi_room.smtpd.api.Event.EventType.SMTPDisconnectEvent;
+import jp.rumi_room.smtpd.api.Event.EventType.SMTPMailFromEvent;
 import jp.rumi_room.smtpd.api.Event.EventType.SMTPReceiveEvent;
 import jp.rumi_room.smtpd.api.Internal.CoreAPI;
 import jp.rumi_room.smtpd.api.Mailbox.MailboxProvider;
@@ -24,6 +26,7 @@ public class TransferHandler {
 	private final BufferedReader in;
 	private final BufferedWriter out;
 
+	private String helo_domain;
 	private String mail_from;
 	private List<String> rcpt_list;
 	private List<String> relay_rcpt_list;
@@ -58,12 +61,14 @@ public class TransferHandler {
 				switch (command) {
 					case "HELO": {
 						reset_transaction();
+						helo_domain = parts.length >= 2 ? parts[1] : "";
 						send("250 joukoso");
 						break;
 					}
 
 					case "EHLO": {
 						reset_transaction();
+						helo_domain = parts.length >= 2 ? parts[1] : "";
 						send("250-SIZE " + MAX_SIZE);
 						if (CoreAPI.mailbox_provider != null) {
 							send("250-AUTH PLAIN LOGIN");
@@ -152,6 +157,14 @@ public class TransferHandler {
 		String addr = parse_path(line, "FROM:");
 		if (addr == null) {
 			send("501 Syntax: MAIL FROM:<address>");
+			return;
+		}
+
+		//プラグインへ判定を回す（denyされたら550）
+		SMTPMailFromEvent event = new SMTPMailFromEvent(addr, helo_domain, remote_ip());
+		fire_mail_from(event);
+		if (event.is_denied()) {
+			send("550 5.7.1 " + event.deny_reason());
 			return;
 		}
 
@@ -437,6 +450,23 @@ public class TransferHandler {
 			send("235 Authentication successful");
 		} else {
 			send("535 Authentication failed");
+		}
+	}
+
+	private String remote_ip() {
+		InetSocketAddress address = (InetSocketAddress) socket.getRemoteSocketAddress();
+		return address.getAddress().getHostAddress();
+	}
+
+	private void fire_mail_from(SMTPMailFromEvent event) {
+		for (Plugin plugin : CoreAPI.plugin_table.values()) {
+			if (plugin.smtp_event_listener().isEmpty()) continue;
+			try {
+				plugin.smtp_event_listener().get().on_mail_from(event);
+			} catch (Exception ex) {
+				ex.printStackTrace();
+				Main.logger.print(SeverityLevel.Error, "MAIL FROMイベントでエラー: " + plugin.id());
+			}
 		}
 	}
 

@@ -23,6 +23,7 @@ public class DeliveryWorker {
 	private final static long SCAN_MS = Long.getLong("rumismtpd.queue.scan_ms", 10 * 1000L);
 
 	public static void start() {
+		SendQueue.cleanup_orphans();
 		new Thread(new Runnable() {
 			@Override
 			public void run() {

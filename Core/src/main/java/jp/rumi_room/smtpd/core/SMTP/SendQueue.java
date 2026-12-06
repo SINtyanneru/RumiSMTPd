@@ -131,6 +131,38 @@ public class SendQueue {
 		Files.move(tmp, QUEUE_DIR.resolve(message.id + ".meta"), StandardCopyOption.REPLACE_EXISTING);
 	}
 
+	/**
+	 * 対応する.metaが無い.eml（投入途中のクラッシュ等で残った孤児）を掃除する。
+	 * 投入直後のファイルを消さないよう、1分以上経ったものだけ対象にする。
+	 */
+	public static void cleanup_orphans() {
+		if (Files.isDirectory(QUEUE_DIR) == false) return;
+		long cutoff = System.currentTimeMillis() - 60 * 1000L;
+		try {
+			DirectoryStream<Path> stream = Files.newDirectoryStream(QUEUE_DIR);
+			try {
+				for (Path path : stream) {
+					String name = path.getFileName().toString();
+					boolean orphan = false;
+					if (name.endsWith(".eml")) {
+						String id = name.substring(0, name.length() - 4);
+						orphan = Files.exists(QUEUE_DIR.resolve(id + ".meta")) == false;
+					} else if (name.endsWith(".meta.tmp")) {
+						orphan = true;
+					}
+					if (orphan == false) continue;
+					if (Files.getLastModifiedTime(path).toMillis() > cutoff) continue;
+					Files.deleteIfExists(path);
+					Main.logger.print(SeverityLevel.Warning, "送信キューの孤児ファイルを掃除しました: " + name);
+				}
+			} finally {
+				stream.close();
+			}
+		} catch (IOException ex) {
+			ex.printStackTrace();
+		}
+	}
+
 	public static void delete(QueueMessage message) {
 		try {
 			Files.deleteIfExists(QUEUE_DIR.resolve(message.id + ".eml"));
