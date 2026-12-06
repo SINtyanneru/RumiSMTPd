@@ -6,6 +6,7 @@ package jp.rumi_room.smtpd.api.Event.EventType;
  * mail_fromが空文字列の場合はバウンス（<>）で、その場合はhelo_domainを見ること。
  */
 public class SMTPMailFromEvent {
+	public final String session_id;
 	public final String mail_from;
 	public final String helo_domain;
 	public final String remote_ip;
@@ -13,7 +14,8 @@ public class SMTPMailFromEvent {
 	private boolean denied;
 	private String deny_reason;
 
-	public SMTPMailFromEvent(String mail_from, String helo_domain, String remote_ip) {
+	public SMTPMailFromEvent(String session_id, String mail_from, String helo_domain, String remote_ip) {
+		this.session_id = session_id;
 		this.mail_from = mail_from;
 		this.helo_domain = helo_domain;
 		this.remote_ip = remote_ip;

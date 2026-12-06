@@ -41,7 +41,7 @@ public class Bounce {
 				if (provider_plugin != null && provider_plugin.smtp_event_listener().isPresent()) {
 					try {
 						provider_plugin.smtp_event_listener().get().on_receive(
-							new SMTPReceiveEvent(original_from, UUID.randomUUID().toString(), bounce_data)
+							new SMTPReceiveEvent(original_from, UUID.randomUUID().toString(), bounce_data, "INBOX")
 						);
 						Main.logger.print(SeverityLevel.Ok, "バウンスを配送しました: " + original_from);
 						return;

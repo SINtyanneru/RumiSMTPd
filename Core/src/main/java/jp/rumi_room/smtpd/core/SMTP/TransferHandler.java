@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.util.*;
 
 import jp.rumi_room.smtpd.api.Event.EventType.SMTPConnectEvent;
+import jp.rumi_room.smtpd.api.Event.EventType.SMTPDataEndEvent;
 import jp.rumi_room.smtpd.api.Event.EventType.SMTPDisconnectEvent;
 import jp.rumi_room.smtpd.api.Event.EventType.SMTPMailFromEvent;
 import jp.rumi_room.smtpd.api.Event.EventType.SMTPReceiveEvent;
@@ -23,6 +24,7 @@ public class TransferHandler {
 	private final static int MAX_LINE = 1000;
 
 	private final Socket socket;
+	private final String session_id = UUID.randomUUID().toString();
 	private final BufferedReader in;
 	private final BufferedWriter out;
 
@@ -161,7 +163,7 @@ public class TransferHandler {
 		}
 
 		//プラグインへ判定を回す（denyされたら550）
-		SMTPMailFromEvent event = new SMTPMailFromEvent(addr, helo_domain, remote_ip());
+		SMTPMailFromEvent event = new SMTPMailFromEvent(session_id, addr, helo_domain, remote_ip());
 		fire_mail_from(event);
 		if (event.is_denied()) {
 			send("550 5.7.1 " + event.deny_reason());
@@ -297,9 +299,22 @@ public class TransferHandler {
 		byte[] data = Files.readAllBytes(tmp.toPath());
 		tmp.delete();
 
+		//プラグインへ判定を回す（denyされたら550で配送しない）
+		List<String> all_rcpt_list = new ArrayList<String>(rcpt_list);
+		all_rcpt_list.addAll(relay_rcpt_list);
+		SMTPDataEndEvent data_end_event = new SMTPDataEndEvent(session_id, mail_from, all_rcpt_list, remote_ip(), data);
+		fire_data_end(data_end_event);
+		if (data_end_event.is_denied()) {
+			reset_transaction();
+			send("550 5.7.1 " + data_end_event.deny_reason());
+			return true;
+		}
+		data = data_end_event.data();
+		String folder = data_end_event.folder();
+
 		//ローカル宛ては受信イベントを配る（メールボックス側の失敗は451で再送させる）
 		if (rcpt_list.isEmpty() == false) {
-			boolean delivered = fire_receive(data);
+			boolean delivered = fire_receive(data, folder);
 			if (delivered == false) {
 				reset_transaction();
 				send("451 Mailbox provider error");
@@ -326,10 +341,10 @@ public class TransferHandler {
 	 * 受信イベントを全プラグインへ配る。
 	 * メールボックス提供プラグインのリスナーで失敗したらfalseを返す
 	 */
-	private boolean fire_receive(byte[] data) {
+	private boolean fire_receive(byte[] data, String folder) {
 		boolean delivered = true;
 		for (String recipient : rcpt_list) {
-			SMTPReceiveEvent event = new SMTPReceiveEvent(recipient, message_id, data);
+			SMTPReceiveEvent event = new SMTPReceiveEvent(recipient, message_id, data, folder);
 
 			//メールボックス提供プラグインへ先に渡す（保存の責任があるため）
 			Plugin provider_plugin = CoreAPI.plugin_table.get(CoreAPI.mailbox_provider_id);
@@ -470,8 +485,20 @@ public class TransferHandler {
 		}
 	}
 
+	private void fire_data_end(SMTPDataEndEvent event) {
+		for (Plugin plugin : CoreAPI.plugin_table.values()) {
+			if (plugin.smtp_event_listener().isEmpty()) continue;
+			try {
+				plugin.smtp_event_listener().get().on_data_end(event);
+			} catch (Exception ex) {
+				ex.printStackTrace();
+				Main.logger.print(SeverityLevel.Error, "DATA終端イベントでエラー: " + plugin.id());
+			}
+		}
+	}
+
 	private void fire_connect() {
-		SMTPConnectEvent event = new SMTPConnectEvent(socket.getRemoteSocketAddress().toString());
+		SMTPConnectEvent event = new SMTPConnectEvent(session_id, socket.getRemoteSocketAddress().toString());
 		for (Plugin plugin : CoreAPI.plugin_table.values()) {
 			if (plugin.smtp_event_listener().isEmpty()) continue;
 			try {
@@ -484,7 +511,7 @@ public class TransferHandler {
 	}
 
 	private void fire_disconnect() {
-		SMTPDisconnectEvent event = new SMTPDisconnectEvent(socket.getRemoteSocketAddress().toString());
+		SMTPDisconnectEvent event = new SMTPDisconnectEvent(session_id, socket.getRemoteSocketAddress().toString());
 		for (Plugin plugin : CoreAPI.plugin_table.values()) {
 			if (plugin.smtp_event_listener().isEmpty()) continue;
 			try {

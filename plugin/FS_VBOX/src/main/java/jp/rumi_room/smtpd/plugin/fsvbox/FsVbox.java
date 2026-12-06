@@ -43,7 +43,12 @@ public class FsVbox implements MailboxProvider, SMTPEventListener {
 
 	@Override
 	public void on_receive(SMTPReceiveEvent e) {
-		Path inbox = user_dir(e.recipient).resolve("INBOX");
+		//フォルダ名にパス区切りが混ざっていたらINBOXへ落とす
+		String folder = e.folder;
+		if (folder == null || folder.isEmpty() || folder.contains("/") || folder.contains("\\") || folder.contains("..")) {
+			folder = "INBOX";
+		}
+		Path inbox = user_dir(e.recipient).resolve(folder);
 		try {
 			Files.createDirectories(inbox);
 			Files.write(inbox.resolve(e.message_id + ".eml"), e.data);
