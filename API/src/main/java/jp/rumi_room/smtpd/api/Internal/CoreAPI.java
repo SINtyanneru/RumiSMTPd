@@ -22,6 +22,12 @@ public class CoreAPI {
 	//読み込み中プラグインのディレクトリ（Coreがstart()の前に置く）
 	public static Path loading_plugin_directory;
 
+	//送信キューへの投入口（Coreが置く）
+	public static SendHook send_hook;
+
+	//このサーバーのホスト名（Coreが置く）
+	public static String hostname;
+
 	public static void set_logger_info_hook(LoggerHook hook) {
 		logger_info_hook = hook;
 	}
@@ -32,5 +38,9 @@ public class CoreAPI {
 
 	public static void set_logger_failed_hook(LoggerHook hook) {
 		logger_failed_hook = hook;
+	}
+
+	public static void set_send_hook(SendHook hook) {
+		send_hook = hook;
 	}
 }
