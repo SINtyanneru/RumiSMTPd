@@ -5,6 +5,7 @@ import java.util.Optional;
 import jp.rumi_room.smtpd.api.PluginEntryPoint;
 import jp.rumi_room.smtpd.api.SMTPd;
 import jp.rumi_room.smtpd.api.Event.SMTPEventListener;
+import jp.rumi_room.smtpd.api.Event.EventType.SMTPMailFromEvent;
 
 public class Main implements PluginEntryPoint{
 	private final static String ID = "DMARC";
@@ -14,7 +15,16 @@ public class Main implements PluginEntryPoint{
 		SMTPd.regist_plugin(
 			ID,
 			Optional.of(new SMTPEventListener() {
-				
+				@Override
+				public void on_mail_from(SMTPMailFromEvent e) {
+					String address_domain = e.mail_from.split("@")[1];
+					if (address_domain == null || address_domain.equals("")) {
+						e.deny();
+						return;
+					}
+
+					
+				}
 			})
 		);
 
