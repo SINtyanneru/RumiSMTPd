@@ -63,6 +63,13 @@ public class SMTPd {
 	}
 
 	/**
+	 * このサーバーのホスト名を取得します（Authentication-Results等に使います）
+	 */
+	public static String server_hostname() {
+		return CoreAPI.hostname == null ? "localhost" : CoreAPI.hostname;
+	}
+
+	/**
 	 * ログを出力します
 	 */
 	public static void log_print_info(String id, String text) {

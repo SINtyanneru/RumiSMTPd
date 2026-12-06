@@ -14,6 +14,7 @@ import jp.rumi_room.smtpd.api.MailSigner;
 import jp.rumi_room.smtpd.api.PluginEntryPoint;
 import jp.rumi_room.smtpd.api.SMTPd;
 import jp.rumi_room.smtpd.api.Event.SMTPEventListener;
+import jp.rumi_room.smtpd.api.Event.EventType.SMTPDataEndEvent;
 import jp.rumi_room.smtpd.api.Event.EventType.SMTPDisconnectEvent;
 import jp.rumi_room.smtpd.api.Event.EventType.SMTPMailFromEvent;
 
@@ -25,6 +26,64 @@ public class Main implements PluginEntryPoint{
 
 	public Spf.Outcome spf_outcome(String session_id) {
 		return spf_by_session.get(session_id);
+	}
+
+	/**
+	 * Authentication-Resultsを刻む（自ホスト名の既存刻印は剥がす）
+	 */
+	private void stamp(SMTPDataEndEvent e, Spf.Outcome spf, java.util.List<Dkim.VerifyResult> dkim_list, String dmarc_result, String from_domain) {
+		String host = SMTPd.server_hostname();
+		StringBuilder ar = new StringBuilder();
+		ar.append("Authentication-Results: ").append(host);
+		ar.append("; dmarc=").append(dmarc_result);
+		if (from_domain != null) ar.append(" header.from=").append(from_domain);
+		if (spf != null) {
+			ar.append("; spf=").append(spf.result().name().toLowerCase()).append(" smtp.mailfrom=").append(e.mail_from.isEmpty() ? spf.domain() : e.mail_from);
+		}
+		boolean dkim_any = false;
+		for (Dkim.VerifyResult dkim : dkim_list) {
+			if (dkim.result() == Dkim.Result.NONE) continue;
+			dkim_any = true;
+			ar.append("; dkim=").append(dkim.result().name().toLowerCase()).append(" header.d=").append(dkim.domain());
+		}
+		if (dkim_any == false) ar.append("; dkim=none");
+		ar.append("\r\n");
+
+		String data_text = new String(e.data(), java.nio.charset.StandardCharsets.ISO_8859_1);
+		String stripped = strip_own_authentication_results(data_text, host);
+		String stamped = ar.toString() + stripped;
+		e.replace_data(stamped.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+	}
+
+	private String strip_own_authentication_results(String data_text, String host) {
+		int split = data_text.indexOf("\r\n\r\n");
+		int split_len = 4;
+		if (split < 0) {
+			split = data_text.indexOf("\n\n");
+			split_len = 2;
+		}
+		if (split < 0) return data_text;
+
+		String head = data_text.substring(0, split);
+		String rest = data_text.substring(split + split_len);
+		String[] line_list = head.replace("\r\n", "\n").split("\n", -1);
+
+		StringBuilder out = new StringBuilder();
+		boolean skipping = false;
+		for (String line : line_list) {
+			boolean continuation = line.startsWith(" ") || line.startsWith("\t");
+			if (continuation == false) {
+				skipping = false;
+				int colon = line.indexOf(':');
+				if (colon > 0 && line.substring(0, colon).equalsIgnoreCase("Authentication-Results")) {
+					String value = line.substring(colon + 1).trim().toLowerCase();
+					if (value.startsWith(host.toLowerCase())) skipping = true;
+				}
+			}
+			if (skipping == false) out.append(line).append("\r\n");
+		}
+		out.append("\r\n").append(rest);
+		return out.toString();
 	}
 
 	@Override
@@ -53,10 +112,43 @@ public class Main implements PluginEntryPoint{
 					Spf.Outcome outcome = new Spf(e.remote_ip, e.mail_from, e.helo_domain).evaluate(domain);
 					spf_by_session.put(e.session_id, outcome);
 					SMTPd.log_print_info(ID, "SPF " + outcome.result() + " domain=" + domain + " ip=" + e.remote_ip);
+					//拒否の判断はDATA終端のDMARC段で行う（DKIM救済を効かせるため）
+				}
 
-					//failのときだけMAIL FROMで拒否する。他はDMARC段の判定に回す
-					if (outcome.result() == Spf.Result.FAIL) {
-						e.deny("SPF check failed");
+				@Override
+				public void on_data_end(SMTPDataEndEvent e) {
+					String from_domain = Dmarc.extract_from_domain(e.header("From"));
+					Spf.Outcome spf = spf_by_session.get(e.session_id);
+					java.util.List<Dkim.VerifyResult> dkim_list = Dkim.verify(e.data());
+
+					if (from_domain == null) {
+						stamp(e, spf, dkim_list, "fail", null);
+						SMTPd.log_print_info(ID, "DMARC fail (invalid From header)");
+						e.deny("Invalid From header");
+						return;
+					}
+
+					Dmarc.Outcome outcome = Dmarc.evaluate(from_domain, spf, dkim_list);
+					String dmarc_result = outcome.record_found() == false ? "none" : (outcome.pass() ? "pass" : "fail");
+					stamp(e, spf, dkim_list, dmarc_result, from_domain);
+					SMTPd.log_print_info(ID, "DMARC " + dmarc_result + " from=" + from_domain + " action=" + outcome.action() + " (" + outcome.detail() + ")");
+
+					switch (outcome.action()) {
+						case REJECT: {
+							String reason = "DMARC policy reject";
+							if (outcome.record_found() == false && spf != null && spf.exp_text() != null) {
+								reason = spf.exp_text();
+							} else if (outcome.record_found() == false) {
+								reason = "SPF check failed";
+							}
+							e.deny(reason);
+							break;
+						}
+						case QUARANTINE: {
+							e.set_folder("Spam");
+							break;
+						}
+						default: break;
 					}
 				}
 

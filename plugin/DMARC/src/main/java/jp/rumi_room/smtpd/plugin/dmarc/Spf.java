@@ -14,7 +14,7 @@ public class Spf {
 		PASS, FAIL, SOFTFAIL, NEUTRAL, NONE, TEMPERROR, PERMERROR
 	}
 
-	public record Outcome(Result result, String domain) {}
+	public record Outcome(Result result, String domain, String exp_text) {}
 
 	private enum Match {
 		MATCH, NO_MATCH, PERMERROR, TEMPERROR
@@ -28,6 +28,7 @@ public class Spf {
 
 	private int lookup_count;
 	private int void_count;
+	private String exp_domain;
 
 	public Spf(String remote_ip, String sender, String helo_domain) {
 		this.remote_ip_text = remote_ip;
@@ -41,8 +42,23 @@ public class Spf {
 	}
 
 	public Outcome evaluate(String domain) {
-		if (remote_ip == null) return new Outcome(Result.PERMERROR, domain);
-		return new Outcome(evaluate_inner(domain, true), domain);
+		if (remote_ip == null) return new Outcome(Result.PERMERROR, domain, null);
+		Result result = evaluate_inner(domain, true);
+		String exp_text = null;
+		if (result == Result.FAIL && exp_domain != null) {
+			exp_text = fetch_exp_text(domain);
+		}
+		return new Outcome(result, domain, exp_text);
+	}
+
+	private String fetch_exp_text(String domain) {
+		String target = expand_macro(exp_domain, domain);
+		if (target == null) return null;
+		for (String txt : DNS.get_txt_joined(target)) {
+			String expanded = expand_macro(txt, domain);
+			if (expanded != null) return expanded;
+		}
+		return null;
 	}
 
 	private Result evaluate_inner(String domain, boolean top) {
@@ -64,8 +80,10 @@ public class Spf {
 				if (name.equals("redirect")) {
 					if (redirect != null) return Result.PERMERROR; //redirectが2つはpermerror
 					redirect = term.substring(eq + 1);
+				} else if (name.equals("exp") && top) {
+					exp_domain = term.substring(eq + 1);
 				}
-				//expと未知の修飾子は無視する（仕様どおり）
+				//未知の修飾子は無視する（仕様どおり）
 				continue;
 			}
 			mechanism_list.add(term);
