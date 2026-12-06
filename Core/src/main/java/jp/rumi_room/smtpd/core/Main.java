@@ -1,20 +1,15 @@
 package jp.rumi_room.smtpd.core;
 
-import java.io.IOException;
-import java.lang.reflect.InvocationTargetException;
-import java.net.URL;
-import java.net.URLClassLoader;
-import java.nio.file.DirectoryStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Optional;
-import java.util.jar.Attributes;
-import java.util.jar.JarFile;
-import java.util.jar.Manifest;
+import java.io.*;
+import java.net.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.jar.*;
 
 import jp.rumi_room.smtpd.api.PluginEntryPoint;
-import su.rumishistem.rumi_java_logger.RumiJavaLogger;
-import su.rumishistem.rumi_java_logger.SeverityLevel;
+import jp.rumi_room.smtpd.api.Internal.CoreAPI;
+import jp.rumi_room.smtpd.api.Internal.LoggerHook;
+import su.rumishistem.rumi_java_logger.*;
 
 public class Main {
 	public static RumiJavaLogger logger;
@@ -29,6 +24,29 @@ public class Main {
 			System.exit(1);
 		}
 
+		CoreAPI.set_logger_info_hook(new LoggerHook() {
+			@Override
+			public void hook(String id, String text) {
+				logger.print(SeverityLevel.Informational, "[ " + id + " ] " + text);
+			}
+		});
+
+		CoreAPI.set_logger_ok_hook(new LoggerHook() {
+			@Override
+			public void hook(String id, String text) {
+				logger.print(SeverityLevel.Ok, "[ " + id + " ] " + text);
+			}
+		});
+
+		CoreAPI.set_logger_failed_hook(new LoggerHook() {
+			@Override
+			public void hook(String id, String text) {
+				logger.print(SeverityLevel.Error, "[ " + id + " ] " + text);
+			}
+		});
+
+		logger.print(SeverityLevel.Ok, "APIを初期化しました");
+
 		try {
 			load_plugin();
 		} catch (IOException ex) {
@@ -36,7 +54,7 @@ public class Main {
 			logger.print(SeverityLevel.Error, "プラグイン読み込みエラー");
 		}
 
-
+		logger.print(SeverityLevel.Ok, "ﾌﾟﾗｸﾞｲﾝを初期化しました");
 	}
 
 	/**
@@ -70,8 +88,7 @@ public class Main {
 				try {
 					Object main_class_obj = loader.loadClass(main_class_name.get()).getDeclaredConstructor().newInstance();
 					if ((main_class_obj instanceof PluginEntryPoint) == false) {
-						logger.print(SeverityLevel.Error, "ﾌﾟﾗｸﾞｲﾝの読み込みに失敗: " + jar_path.get());
-						logger.print(SeverityLevel.Error, "ﾒｲﾝｸﾗｽがPluginEntryPointではありません。");
+						logger.print(SeverityLevel.Error, "ﾌﾟﾗｸﾞｲﾝの読み込みに失敗: " + jar_path.get() + " -> ﾒｲﾝｸﾗｽがPluginEntryPointではありません。");
 						continue;
 					}
 
@@ -94,6 +111,7 @@ public class Main {
 						}
 					}));
 				} catch (Exception ex) {
+					ex.printStackTrace();
 					logger.print(SeverityLevel.Error, "ﾌﾟﾗｸﾞｲﾝの読み込みに失敗: " + jar_path.get());
 				}
 			}
