@@ -1,7 +1,5 @@
 package jp.rumi_room.smtpd.plugin.fsvbox;
 
-import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 
 import jp.rumi_room.smtpd.api.SMTPd;

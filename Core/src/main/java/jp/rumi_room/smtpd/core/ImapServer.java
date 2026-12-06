@@ -43,6 +43,17 @@ public class ImapServer {
 			try {
 				ServerSocket server = new ServerSocket(port);
 				Main.logger.print(su.rumishistem.rumi_java_logger.SeverityLevel.Ok, "IMAPサーバーを起動しました（ポート" + port + "）");
+
+				Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
+					@Override
+					public void run() {
+						try {
+							server.close();
+						} catch (IOException ex) {
+						}
+					}
+				}));
+
 				while (true) {
 					Socket sock = server.accept();
 					pool.submit(() -> new ImapSession(sock).run());
