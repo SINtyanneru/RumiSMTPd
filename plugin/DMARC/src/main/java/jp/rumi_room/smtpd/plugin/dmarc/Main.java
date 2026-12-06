@@ -1,15 +1,24 @@
 package jp.rumi_room.smtpd.plugin.dmarc;
 
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 import jp.rumi_room.smtpd.api.PluginEntryPoint;
 import jp.rumi_room.smtpd.api.SMTPd;
 import jp.rumi_room.smtpd.api.Event.SMTPEventListener;
+import jp.rumi_room.smtpd.api.Event.EventType.SMTPDisconnectEvent;
 import jp.rumi_room.smtpd.api.Event.EventType.SMTPMailFromEvent;
-import jp.rumi_room.smtpd.plugin.dmarc.DNS.SpfResult;
 
 public class Main implements PluginEntryPoint{
 	private final static String ID = "DMARC";
+
+	//SPF結果をセッションごとに覚えて、DMARC段（DATA終端）で使う
+	private final Map<String, Spf.Outcome> spf_by_session = new ConcurrentHashMap<String, Spf.Outcome>();
+
+	public Spf.Outcome spf_outcome(String session_id) {
+		return spf_by_session.get(session_id);
+	}
 
 	@Override
 	public void start() {
@@ -34,37 +43,19 @@ public class Main implements PluginEntryPoint{
 						return;
 					}
 
-					boolean spf_ok = false;
+					Spf.Outcome outcome = new Spf(e.remote_ip, e.mail_from, e.helo_domain).evaluate(domain);
+					spf_by_session.put(e.session_id, outcome);
+					SMTPd.log_print_info(ID, "SPF " + outcome.result() + " domain=" + domain + " ip=" + e.remote_ip);
 
-					SpfResult spf_record = DNS.get_spf(domain);
-					String[] parts = spf_record.record().trim().split("\\s+");
-					for (String t : parts) {
-						if (t.equals("v=spf1")) continue;
-
-						if (t.startsWith("ipv4:")) {
-							//TODO:めんどいのでLLMにやらせる
-						} else if (t.startsWith("include:")) {
-							//TODO:外部のSPFを読み込む
-						} else if (t.equals("mx")) {
-							//MXレコードを取る
-							Optional<String[]> mx_list = DNS.get_mx(domain);
-							if (mx_list.isEmpty()) continue;
-
-							for (String mx : mx_list.get()) {
-								if (mx.equals(e.remote_ip)) {
-									spf_ok = true;
-									break;
-								}
-							}
-						} else if (t.endsWith("all")) {
-							//TODO:~allとかを読むべき
-							//NOTE:やるにはdeny以外が必要、迷惑メール扱いとか
-						}
+					//failのときだけMAIL FROMで拒否する。他はDMARC段の判定に回す
+					if (outcome.result() == Spf.Result.FAIL) {
+						e.deny("SPF check failed");
 					}
+				}
 
-					if (spf_ok == false) {
-						e.deny();
-					}
+				@Override
+				public void on_disconnect(SMTPDisconnectEvent e) {
+					spf_by_session.remove(e.session_id);
 				}
 			})
 		);

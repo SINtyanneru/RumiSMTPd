@@ -1,5 +1,8 @@
 package jp.rumi_room.smtpd.plugin.dmarc;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import javax.naming.*;
 import javax.naming.directory.*;
@@ -47,9 +50,50 @@ public class DNS {
 		return record_list;
 	}
 
+	public static Optional<String[]> get_ptr(String reversed_name) {
+		Optional<String[]> record_list = get_record(reversed_name, "PTR");
+
+		return record_list;
+	}
+
+	//テスト用ゾーン（-Drumismtpd.dns.zonefile=パス で有効化。1行1レコード: 名前 種別 値）
+	private static Map<String, Map<String, List<String>>> zone_cache;
+
+	private static Optional<String[]> get_record_from_zone(String domain, String type) {
+		if (zone_cache == null) {
+			zone_cache = new HashMap<String, Map<String, List<String>>>();
+			try {
+				for (String line : Files.readAllLines(Path.of(System.getProperty("rumismtpd.dns.zonefile")))) {
+					String trimmed = line.trim();
+					if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
+					String[] part_list = trimmed.split("\\s+", 3);
+					if (part_list.length < 3) continue;
+					zone_cache
+						.computeIfAbsent(part_list[0].toLowerCase(), k -> new HashMap<String, List<String>>())
+						.computeIfAbsent(part_list[1].toUpperCase(), k -> new ArrayList<String>())
+						.add(part_list[2]);
+				}
+			} catch (IOException ex) {
+				ex.printStackTrace();
+			}
+		}
+
+		Map<String, List<String>> by_type = zone_cache.get(domain.toLowerCase());
+		if (by_type == null) return Optional.empty();
+		List<String> value_list = by_type.get(type.toUpperCase());
+		if (value_list == null) return Optional.empty();
+		return Optional.of(value_list.toArray(new String[0]));
+	}
+
 	private static  Optional<String[]> get_record(String domain, String type) {
+		if (System.getProperty("rumismtpd.dns.zonefile") != null) return get_record_from_zone(domain, type);
+
 		Hashtable<String, String> env = new Hashtable<String, String>();
 		env.put("java.naming.factory.initial", "com.sun.jndi.dns.DnsContextFactory");
+
+		//テスト用: -Drumismtpd.dns.server=127.0.0.1:5353 で参照先DNSを差し替える
+		String dns_server = System.getProperty("rumismtpd.dns.server");
+		if (dns_server != null) env.put("java.naming.provider.url", "dns://" + dns_server);
 
 		//DNSが遅いときにSMTPセッションを長く止めないため
 		env.put("com.sun.jndi.dns.timeout.initial", "5000");
