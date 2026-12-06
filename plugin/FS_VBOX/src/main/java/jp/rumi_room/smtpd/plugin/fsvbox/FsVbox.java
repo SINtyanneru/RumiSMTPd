@@ -48,15 +48,13 @@ public class FsVbox implements MailboxProvider, SMTPEventListener {
 		if (folder == null || folder.isEmpty() || folder.contains("/") || folder.contains("\\") || folder.contains("..")) {
 			folder = "INBOX";
 		}
-		Path inbox = user_dir(e.recipient).resolve(folder);
-		try {
-			Files.createDirectories(inbox);
-			Files.write(inbox.resolve(e.message_id + ".eml"), e.data);
+		boolean saved = new FsMailbox(user_dir(e.recipient)).store_received(folder, e.message_id, e.data);
+		if (saved) {
 			SMTPd.log_print_ok(ID, "メールを保存しました: " + e.recipient + " (" + e.data.length + "バイト)");
-		} catch (IOException ex) {
-			SMTPd.log_print_failed(ID, "メール保存に失敗: " + e.recipient + " " + ex.getMessage());
+		} else {
+			SMTPd.log_print_failed(ID, "メール保存に失敗: " + e.recipient);
 			//Core側で451にして再送させるため、例外を投げ直す
-			throw new RuntimeException(ex);
+			throw new RuntimeException("mail save failed: " + e.recipient);
 		}
 	}
 

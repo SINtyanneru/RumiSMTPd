@@ -22,4 +22,45 @@ public interface Mailbox {
 	 * @return 本文のストリーム。無ければnull
 	 */
 	InputStream open_mail(String folder, String mail_id);
+
+	/**
+	 * メールを削除する
+	 */
+	boolean delete_mail(String folder, String mail_id);
+
+	/**
+	 * メールを追加する
+	 * @return 新しいメールID。失敗時はnull
+	 */
+	String append_mail(String folder, byte[] data, List<String> flags);
+
+	/**
+	 * メールのフラグを設定する（例: \Seen \Deleted）
+	 */
+	boolean set_flags(String folder, String mail_id, List<String> flags);
+
+	/**
+	 * フォルダを作る
+	 */
+	boolean create_folder(String folder);
+
+	/**
+	 * フォルダを削除する
+	 */
+	boolean delete_folder(String folder);
+
+	/**
+	 * フォルダ名を変更する
+	 */
+	boolean rename_folder(String old_name, String new_name);
+
+	/**
+	 * フォルダのUIDVALIDITY
+	 */
+	long uid_validity(String folder);
+
+	/**
+	 * フォルダの次に割り当てるUID
+	 */
+	long uid_next(String folder);
 }

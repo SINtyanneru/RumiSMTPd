@@ -71,6 +71,9 @@ public class Main {
 
 		SMTPServer.start();
 		DeliveryWorker.start();
+		//POP3/IMAPのポートは設定ファイルができるまでシステムプロパティで受ける
+		new Pop3Server(Integer.getInteger("rumismtpd.pop3.port", 110)).start();
+		new ImapServer(Integer.getInteger("rumismtpd.imap.port", 143)).start();
 	}
 
 	/**
