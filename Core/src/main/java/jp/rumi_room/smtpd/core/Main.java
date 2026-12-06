@@ -9,7 +9,11 @@ import java.util.jar.*;
 import jp.rumi_room.smtpd.api.PluginEntryPoint;
 import jp.rumi_room.smtpd.api.Internal.CoreAPI;
 import jp.rumi_room.smtpd.api.Internal.LoggerHook;
+import jp.rumi_room.smtpd.api.Internal.SendHook;
+import jp.rumi_room.smtpd.core.SMTP.DeliveryWorker;
+import jp.rumi_room.smtpd.core.SMTP.LocalHost;
 import jp.rumi_room.smtpd.core.SMTP.SMTPServer;
+import jp.rumi_room.smtpd.core.SMTP.SendQueue;
 import su.rumishistem.rumi_java_logger.*;
 
 public class Main {
@@ -46,6 +50,14 @@ public class Main {
 			}
 		});
 
+		CoreAPI.set_send_hook(new SendHook() {
+			@Override
+			public boolean send(String from, List<String> rcpt_list, byte[] data) {
+				return SendQueue.enqueue(from, rcpt_list, data);
+			}
+		});
+		CoreAPI.hostname = LocalHost.name();
+
 		logger.print(SeverityLevel.Ok, "APIを初期化しました");
 
 		try {
@@ -58,6 +70,7 @@ public class Main {
 		logger.print(SeverityLevel.Ok, "ﾌﾟﾗｸﾞｲﾝを初期化しました");
 
 		SMTPServer.start();
+		DeliveryWorker.start();
 	}
 
 	/**

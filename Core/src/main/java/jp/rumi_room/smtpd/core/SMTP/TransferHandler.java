@@ -26,6 +26,7 @@ public class TransferHandler {
 
 	private String mail_from;
 	private List<String> rcpt_list;
+	private List<String> relay_rcpt_list;
 	private String message_id;
 	private String authenticated_user;
 
@@ -34,6 +35,7 @@ public class TransferHandler {
 		this.in = new BufferedReader(new InputStreamReader(socket.getInputStream(), "ISO-8859-1"));
 		this.out = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), "ISO-8859-1"));
 		this.rcpt_list = new ArrayList<String>();
+		this.relay_rcpt_list = new ArrayList<String>();
 	}
 
 	public void start() throws IOException {
@@ -129,6 +131,7 @@ public class TransferHandler {
 	private void reset_transaction() {
 		mail_from = null;
 		rcpt_list.clear();
+		relay_rcpt_list.clear();
 		message_id = null;
 	}
 
@@ -174,6 +177,7 @@ public class TransferHandler {
 
 		mail_from = addr;
 		rcpt_list.clear();
+		relay_rcpt_list.clear();
 		message_id = UUID.randomUUID().toString();
 		send("250 OK");
 	}
@@ -204,20 +208,26 @@ public class TransferHandler {
 			send("451 Mailbox provider error");
 			return;
 		}
-		if (ok == false) {
-			send("550 5.1.1 User unknown");
+		if (ok) {
+			rcpt_list.add(addr);
+			send("250 OK");
 			return;
 		}
 
-		rcpt_list.add(addr);
-		send("250 OK");
+		//ローカルに居ない宛先は、認証済みで差出人が本人の場合だけ中継する
+		if (authenticated_user != null && mail_from.equalsIgnoreCase(authenticated_user)) {
+			relay_rcpt_list.add(addr);
+			send("250 OK");
+			return;
+		}
+		send("550 5.1.1 User unknown");
 	}
 
 	/**
 	 * DATA本体を受け取る。falseを返したらセッション終了（途中で切れた場合）
 	 */
 	private boolean handle_data() throws IOException {
-		if (mail_from == null || rcpt_list.isEmpty()) {
+		if (mail_from == null || (rcpt_list.isEmpty() && relay_rcpt_list.isEmpty())) {
 			send("503 Error: need MAIL and RCPT commands");
 			return true;
 		}
@@ -274,13 +284,27 @@ public class TransferHandler {
 		byte[] data = Files.readAllBytes(tmp.toPath());
 		tmp.delete();
 
-		//受信イベントを配る（メールボックス側の失敗は451で再送させる）
-		boolean delivered = fire_receive(data);
-		reset_transaction();
-		if (delivered == false) {
-			send("451 Mailbox provider error");
-			return true;
+		//ローカル宛ては受信イベントを配る（メールボックス側の失敗は451で再送させる）
+		if (rcpt_list.isEmpty() == false) {
+			boolean delivered = fire_receive(data);
+			if (delivered == false) {
+				reset_transaction();
+				send("451 Mailbox provider error");
+				return true;
+			}
 		}
+
+		//中継宛ては送信キューへ
+		if (relay_rcpt_list.isEmpty() == false) {
+			boolean queued = SendQueue.enqueue(mail_from, relay_rcpt_list, data);
+			if (queued == false) {
+				reset_transaction();
+				send("451 Queue error");
+				return true;
+			}
+		}
+
+		reset_transaction();
 		send("250 OK");
 		return true;
 	}
