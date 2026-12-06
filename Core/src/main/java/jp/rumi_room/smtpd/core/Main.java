@@ -9,6 +9,7 @@ import java.util.jar.*;
 import jp.rumi_room.smtpd.api.PluginEntryPoint;
 import jp.rumi_room.smtpd.api.Internal.CoreAPI;
 import jp.rumi_room.smtpd.api.Internal.LoggerHook;
+import jp.rumi_room.smtpd.core.SMTP.SMTPServer;
 import su.rumishistem.rumi_java_logger.*;
 
 public class Main {
@@ -55,6 +56,8 @@ public class Main {
 		}
 
 		logger.print(SeverityLevel.Ok, "ﾌﾟﾗｸﾞｲﾝを初期化しました");
+
+		SMTPServer.start();
 	}
 
 	/**

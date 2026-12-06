@@ -2,6 +2,7 @@ package jp.rumi_room.smtpd.api;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 import jp.rumi_room.smtpd.api.Event.SMTPEventListener;
 import jp.rumi_room.smtpd.api.Internal.CoreAPI;
@@ -15,7 +16,7 @@ public class SMTPd {
 	 * プラグインを登録します
 	 * (これをしないと動きません)
 	 */
-	public static void regist_plugin(String id, SMTPEventListener smtp_event_listener) {
+	public static void regist_plugin(String id, Optional<SMTPEventListener> smtp_event_listener) {
 		plugin_table.put(id, new Plugin(
 			id, smtp_event_listener
 		));
