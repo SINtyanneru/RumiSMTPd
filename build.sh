@@ -13,4 +13,7 @@ cp Core/target/core-*.jar build/
 cp plugin/DMARC/target/dmarc-*.jar build/plugin/DMARC/
 cp plugin/FS_VBOX/target/fs_vbox-*.jar build/plugin/FS_VBOX/
 
+#FSVBOXのユーザー一覧サンプル（既にある場合は上書きしない）
+cp -n plugin/FS_VBOX/user.csv build/plugin/FS_VBOX/ || true
+
 echo "build/ に配置した"
