@@ -41,6 +41,12 @@ public class DNS {
 		return record_list;
 	}
 
+	public static Optional<String[]> get_mx(String domain) {
+		Optional<String[]> record_list = get_record(domain, "MX");
+
+		return record_list;
+	}
+
 	private static  Optional<String[]> get_record(String domain, String type) {
 		Hashtable<String, String> env = new Hashtable<String, String>();
 		env.put("java.naming.factory.initial", "com.sun.jndi.dns.DnsContextFactory");
