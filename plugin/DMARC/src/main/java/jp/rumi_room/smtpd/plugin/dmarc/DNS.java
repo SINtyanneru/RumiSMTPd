@@ -50,6 +50,20 @@ public class DNS {
 		return record_list;
 	}
 
+	/**
+	 * TXTレコードを引用符外し・結合済みの文字列リストで返す（DKIM鍵など用）
+	 */
+	public static List<String> get_txt_joined(String domain) {
+		Optional<String[]> record_list = get_record(domain, "TXT");
+		if (record_list.isEmpty()) return List.of();
+
+		List<String> out = new ArrayList<String>();
+		for (String record : record_list.get()) {
+			out.add(record.replace("\" \"", "").replace("\"", ""));
+		}
+		return out;
+	}
+
 	public static Optional<String[]> get_ptr(String reversed_name) {
 		Optional<String[]> record_list = get_record(reversed_name, "PTR");
 

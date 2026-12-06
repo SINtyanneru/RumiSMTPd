@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 
+import jp.rumi_room.smtpd.api.MailSigner;
 import jp.rumi_room.smtpd.api.Mailbox.MailboxProvider;
 import jp.rumi_room.smtpd.api.Type.Plugin;
 
@@ -24,6 +25,10 @@ public class CoreAPI {
 
 	//送信キューへの投入口（Coreが置く）
 	public static SendHook send_hook;
+
+	//送信メールへの署名プラグイン（1つだけ。SMTPd.regist_signerが書き込む）
+	public static MailSigner signer;
+	public static String signer_id;
 
 	//このサーバーのホスト名（Coreが置く）
 	public static String hostname;

@@ -40,6 +40,19 @@ public class SMTPd {
 	}
 
 	/**
+	 * 送信メールへの署名プラグインを登録します
+	 * (登録できるのは1つだけで、既に登録済みならfalseを返します)
+	 */
+	public static boolean regist_signer(String id, MailSigner signer) {
+		synchronized (SMTPd.class) {
+			if (CoreAPI.signer != null) return false;
+			CoreAPI.signer = signer;
+			CoreAPI.signer_id = id;
+			return true;
+		}
+	}
+
+	/**
 	 * プラグインのディレクトリを取得します
 	 * (設定ファイルやデータ置き場はここに置いてください)
 	 */

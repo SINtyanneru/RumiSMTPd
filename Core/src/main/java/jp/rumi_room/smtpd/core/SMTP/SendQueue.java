@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import jp.rumi_room.smtpd.api.Internal.CoreAPI;
 import jp.rumi_room.smtpd.core.Main;
 import su.rumishistem.rumi_java_logger.SeverityLevel;
 
@@ -63,6 +64,16 @@ public class SendQueue {
 	 * @return 入れられたらtrue
 	 */
 	public static boolean enqueue(String from, List<String> rcpt_list, byte[] data) {
+		//署名プラグインがあれば投入時に署名する（失敗したら無署名で送る）
+		if (CoreAPI.signer != null) {
+			try {
+				data = CoreAPI.signer.sign(from, data);
+			} catch (Exception ex) {
+				ex.printStackTrace();
+				Main.logger.print(SeverityLevel.Error, "署名に失敗（無署名で送信）: " + ex.getMessage());
+			}
+		}
+
 		try {
 			Files.createDirectories(QUEUE_DIR);
 			String id = UUID.randomUUID().toString();
