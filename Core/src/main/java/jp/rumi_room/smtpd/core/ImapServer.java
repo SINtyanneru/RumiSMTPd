@@ -114,7 +114,7 @@ public class ImapServer {
 		}
 
 		private String capability_text() {
-			String text = "IMAP4rev1 UIDPLUS MOVE IDLE";
+			String text = "IMAP4rev1 UIDPLUS MOVE IDLE NAMESPACE";
 			if (tls_mode == TlsUtil.Mode.STARTTLS && tls_active == false) {
 				text += " STARTTLS LOGINDISABLED";
 			} else {
@@ -153,6 +153,11 @@ public class ImapServer {
 					tls_active = true;
 					selected_folder = null;
 					mail_list = new ArrayList<MailSummary>();
+					return true;
+				}
+				case "NAMESPACE": {
+					send_line("* NAMESPACE ((\"\" \".\")) NIL NIL");
+					ok(tag, "NAMESPACE completed");
 					return true;
 				}
 				case "NOOP": {
@@ -457,6 +462,11 @@ public class ImapServer {
 			boolean want_internal = upper.contains("INTERNALDATE") || upper.contains("ALL") || upper.contains("FULL") || upper.contains("FAST");
 			boolean want_size = upper.contains("RFC822.SIZE") || upper.contains("ALL") || upper.contains("FULL") || upper.contains("FAST");
 			boolean want_envelope = upper.contains("ENVELOPE") || upper.contains("ALL") || upper.contains("FULL");
+			boolean want_bodystructure = upper.contains("BODYSTRUCTURE") || upper.contains("FULL");
+			boolean want_body = false;
+			for (String token : upper.replaceAll("[()]", " ").split("\\s+")) {
+				if (token.equals("BODY")) want_body = true;
+			}
 			boolean want_uid = uid_mode || upper.contains("UID");
 
 			if (want_flags) item_list.add("FLAGS (" + String.join(" ", summary.flags()) + ")");
@@ -467,6 +477,14 @@ public class ImapServer {
 				data = read_mail(summary);
 				item_list.add("ENVELOPE " + MailParse.envelope(data));
 			}
+			if (want_bodystructure) {
+				if (data == null) data = read_mail(summary);
+				item_list.add("BODYSTRUCTURE " + MailParse.bodystructure(data, true));
+			}
+			if (want_body) {
+				if (data == null) data = read_mail(summary);
+				item_list.add("BODY " + MailParse.bodystructure(data, false));
+			}
 
 			//BODY[...] / RFC822 系
 			List<String> body_item_list = extract_body_items(upper);
@@ -476,8 +494,35 @@ public class ImapServer {
 				boolean peek = body_item.startsWith("BODY.PEEK");
 				String section = body_item;
 				section = section.replace("BODY.PEEK", "BODY").replace("RFC822.TEXT", "BODY[TEXT]").replace("RFC822.HEADER", "BODY[HEADER]").replace("RFC822", "BODY[]");
-				byte[] section_data = section_bytes(data, section);
+				//部分取得 <offset.length>
+				long partial_offset = -1;
+				long partial_length = -1;
+				int lt = section.indexOf('<');
+				if (lt >= 0) {
+					int gt = section.indexOf('>', lt);
+					String partial_text = section.substring(lt + 1, gt < 0 ? section.length() : gt);
+					section = section.substring(0, lt);
+					int dot = partial_text.indexOf('.');
+					try {
+						partial_offset = Long.parseLong(dot < 0 ? partial_text : partial_text.substring(0, dot));
+						if (dot >= 0) partial_length = Long.parseLong(partial_text.substring(dot + 1));
+					} catch (NumberFormatException ex) {
+						partial_offset = -1;
+					}
+				}
+				int open = section.indexOf('[');
+				int close = section.lastIndexOf(']');
+				String spec = (open >= 0 && close > open) ? section.substring(open + 1, close) : "";
+				byte[] section_data = MailParse.section(data, spec);
 				String response_name = section;
+				if (partial_offset >= 0) {
+					int from = (int)Math.min(partial_offset, section_data.length);
+					int to = partial_length < 0 ? section_data.length : (int)Math.min(from + partial_length, section_data.length);
+					byte[] sliced = new byte[to - from];
+					System.arraycopy(section_data, from, sliced, 0, sliced.length);
+					section_data = sliced;
+					response_name = section + "<" + partial_offset + ">";
+				}
 				if (body_item.startsWith("RFC822") && body_item.contains("BODY") == false) response_name = body_item;
 				item_list.add(response_name + " {" + section_data.length + "}\r\n" + new String(section_data, StandardCharsets.ISO_8859_1));
 				if (peek == false && body_item.contains("HEADER") == false) seen_changed = true;
@@ -505,11 +550,56 @@ public class ImapServer {
 
 		private List<String> extract_body_items(String upper) {
 			List<String> list = new ArrayList<String>();
-			java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("(BODY\\.PEEK|BODY(?![A-Z])|RFC822(?!\\.SIZE))(\\[[^\\]]*\\])?(\\.TEXT|\\.HEADER)?").matcher(upper);
-			while (matcher.find()) {
-				String item = matcher.group(0);
-				if (item.equals("BODYSTRUCTURE")) continue;
+			int pos = 0;
+			while (pos < upper.length()) {
+				int body_pos = upper.indexOf("BODY", pos);
+				int rfc_pos = upper.indexOf("RFC822", pos);
+				int start;
+				boolean is_body;
+				if (body_pos < 0 && rfc_pos < 0) break;
+				if (rfc_pos >= 0 && (body_pos < 0 || rfc_pos < body_pos)) {
+					start = rfc_pos;
+					is_body = false;
+				} else {
+					start = body_pos;
+					is_body = true;
+				}
+				int end = start + (is_body ? 4 : 6);
+				if (is_body && upper.startsWith("BODYSTRUCTURE", start)) {
+					pos = end + 9;
+					continue;
+				}
+				if (is_body == false && upper.startsWith("RFC822.SIZE", start)) {
+					pos = end + 5;
+					continue;
+				}
+				if (upper.startsWith(".PEEK", end)) end += 5;
+				if (upper.startsWith(".TEXT", end)) end += 5;
+				if (upper.startsWith(".HEADER", end)) end += 7;
+				if (end < upper.length() && upper.charAt(end) == '[') {
+					int depth = 0;
+					int scan = end;
+					while (scan < upper.length()) {
+						char c = upper.charAt(scan);
+						if (c == '[' || c == '(') depth++;
+						if (c == ']' || c == ')') depth--;
+						scan++;
+						if (depth == 0) break;
+					}
+					end = scan;
+				}
+				if (end < upper.length() && upper.charAt(end) == '<') {
+					int gt = upper.indexOf('>', end);
+					if (gt >= 0) end = gt + 1;
+				}
+				String item = upper.substring(start, end);
+				if (item.equals("BODY")) {
+					//BODY単独は構造取得（fetch_one側で処理）
+					pos = end;
+					continue;
+				}
 				list.add(item);
+				pos = end;
 			}
 			return list;
 		}
@@ -595,6 +685,11 @@ public class ImapServer {
 			}
 			refresh();
 			List<Object> token_list = tokenize(args);
+			//CHARSET指定は受け付けて読み飛ばす（検索はバイト列の部分一致で行う）
+			if (token_list.size() >= 2 && token_list.get(0) instanceof String
+				&& ((String)token_list.get(0)).equalsIgnoreCase("CHARSET")) {
+				token_list = token_list.subList(2, token_list.size());
+			}
 			List<String> result_list = new ArrayList<String>();
 			for (int i = 0; i < mail_list.size(); i++) {
 				SearchCursor cursor = new SearchCursor(token_list);
