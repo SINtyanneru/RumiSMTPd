@@ -27,16 +27,22 @@ import jp.rumi_room.smtpd.api.Mailbox.MailboxProvider;
 public class Pop3Server {
 	private final int port;
 	private final ExecutorService pool;
+	private final String host;
+	private final TlsUtil.Mode tls_mode;
+	private final javax.net.ssl.SSLContext ssl_context;
 
-	public Pop3Server(int port, int pool_size) {
+	public Pop3Server(int port, int pool_size, String host, TlsUtil.Mode tls_mode, javax.net.ssl.SSLContext ssl_context) {
 		this.port = port;
 		this.pool = Executors.newFixedThreadPool(pool_size);
+		this.host = host;
+		this.tls_mode = tls_mode;
+		this.ssl_context = ssl_context;
 	}
 
 	public void start() {
 		Thread thread = new Thread(() -> {
 			try {
-				ServerSocket server = new ServerSocket(port);
+				ServerSocket server = TlsUtil.server_socket(port, host, tls_mode, ssl_context);
 				Main.logger.print(su.rumishistem.rumi_java_logger.SeverityLevel.Ok, "POP3サーバーを起動しました（ポート" + port + "）");
 
 				Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
@@ -51,7 +57,7 @@ public class Pop3Server {
 
 				while (true) {
 					Socket sock = server.accept();
-					pool.submit(() -> new Pop3Session(sock).run());
+					pool.submit(() -> new Pop3Session(sock, tls_mode, ssl_context).run());
 				}
 			} catch (IOException ex) {
 				Main.logger.print(su.rumishistem.rumi_java_logger.SeverityLevel.Error, "POP3サーバー起動に失敗: " + ex.getMessage());
@@ -62,21 +68,29 @@ public class Pop3Server {
 	}
 
 	private static class Pop3Session {
-		private final Socket sock;
+		private Socket sock;
+		private final TlsUtil.Mode tls_mode;
+		private final javax.net.ssl.SSLContext ssl_context;
+		private boolean tls_active;
+		private BufferedReader reader;
+		private OutputStream out;
 		private String user;
 		private Mailbox mailbox;
 		private List<MailSummary> mail_list = new ArrayList<MailSummary>();
 		private final Set<Integer> deleted_set = new HashSet<Integer>();
 
-		Pop3Session(Socket sock) {
+		Pop3Session(Socket sock, TlsUtil.Mode tls_mode, javax.net.ssl.SSLContext ssl_context) {
 			this.sock = sock;
+			this.tls_mode = tls_mode;
+			this.ssl_context = ssl_context;
+			this.tls_active = tls_mode == TlsUtil.Mode.TLS;
 		}
 
 		void run() {
 			try {
 				sock.setSoTimeout(10 * 60 * 1000);
-				BufferedReader reader = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.ISO_8859_1));
-				OutputStream out = new BufferedOutputStream(sock.getOutputStream());
+				reader = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.ISO_8859_1));
+				out = new BufferedOutputStream(sock.getOutputStream());
 				send_line(out, "+OK RumiSMTPd POP3 ready");
 				String line;
 				while ((line = reader.readLine()) != null) {
@@ -104,10 +118,31 @@ public class Pop3Server {
 					send_line(out, "USER");
 					send_line(out, "UIDL");
 					send_line(out, "TOP");
+					if (tls_mode == TlsUtil.Mode.STARTTLS && tls_active == false) {
+						send_line(out, "STLS");
+					}
 					send_line(out, ".");
 					return true;
 				}
+				case "STLS": {
+					if (tls_mode != TlsUtil.Mode.STARTTLS || tls_active || mailbox != null) {
+						send_line(out, "-ERR STLS not available");
+						return true;
+					}
+					send_line(out, "+OK Begin TLS negotiation");
+					sock = TlsUtil.upgrade(sock, ssl_context);
+					reader = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.ISO_8859_1));
+					//handleの引数outがフィールドを隠すためthis.で明示する
+					this.out = new BufferedOutputStream(sock.getOutputStream());
+					tls_active = true;
+					user = null;
+					return true;
+				}
 				case "USER": {
+					if (tls_mode == TlsUtil.Mode.STARTTLS && tls_active == false) {
+						send_line(out, "-ERR TLS required");
+						return true;
+					}
 					user = arg;
 					send_line(out, "+OK");
 					return true;

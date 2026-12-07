@@ -32,12 +32,27 @@ public class Config {
 	}
 
 	/**
+	 * TLS証明書の既定（NGINXのhttpレベルのssl_certificate相当）
+	 */
+	public static class Tls {
+		public static String Certificate = "";
+		public static String CertificateKey = "";
+	}
+
+	/**
 	 * 配送受け取り側SMTP
 	 */
 	public static class TransferSMTP {
 		public static boolean Enable;
 		public static int Port;
 		public static int PoolSize;
+		//待ち受けアドレス（空なら全インターフェース）
+		public static String Host = "";
+		//TLS方式（空=平文 / TLS=ポート自体がTLS / STARTTLS）
+		public static String Tls = "";
+		//証明書・秘密鍵のパス（空なら[TLS]の既定を使う）
+		public static String Certificate = "";
+		public static String CertificateKey = "";
 	}
 
 	/**
@@ -47,6 +62,13 @@ public class Config {
 		public static boolean Enable;
 		public static int Port;
 		public static int PoolSize;
+		//待ち受けアドレス（空なら全インターフェース）
+		public static String Host = "";
+		//TLS方式（空=平文 / TLS=ポート自体がTLS / STARTTLS）
+		public static String Tls = "";
+		//証明書・秘密鍵のパス（空なら[TLS]の既定を使う）
+		public static String Certificate = "";
+		public static String CertificateKey = "";
 	}
 
 	/**
@@ -56,6 +78,13 @@ public class Config {
 		public static boolean Enable;
 		public static int Port;
 		public static int PoolSize;
+		//待ち受けアドレス（空なら全インターフェース）
+		public static String Host = "";
+		//TLS方式（空=平文 / TLS=ポート自体がTLS / STARTTLS）
+		public static String Tls = "";
+		//証明書・秘密鍵のパス（空なら[TLS]の既定を使う）
+		public static String Certificate = "";
+		public static String CertificateKey = "";
 	}
 
 	/**
@@ -65,6 +94,13 @@ public class Config {
 		public static boolean Enable;
 		public static int Port;
 		public static int PoolSize;
+		//待ち受けアドレス（空なら全インターフェース）
+		public static String Host = "";
+		//TLS方式（空=平文 / TLS=ポート自体がTLS / STARTTLS）
+		public static String Tls = "";
+		//証明書・秘密鍵のパス（空なら[TLS]の既定を使う）
+		public static String Certificate = "";
+		public static String CertificateKey = "";
 	}
 
 	public static void load() throws IOException {
@@ -117,6 +153,9 @@ public class Config {
 		Object hostname = config.get("GENERAL.HOSTNAME");
 		if (hostname != null) General.Hostname = String.valueOf(hostname);
 
+		Tls.Certificate = get_string_or_empty(config, "TLS.CERTIFICATE");
+		Tls.CertificateKey = get_string_or_empty(config, "TLS.CERTIFICATE_KEY");
+
 		String rua = get_string(config, "DMARC.RUA");
 		if (rua != null) Dmarc.Rua = rua;
 
@@ -148,18 +187,34 @@ public class Config {
 		TransferSMTP.Enable = get_bool(config, "SMTP_TRANSFER.ENABLE");
 		TransferSMTP.Port = get_int(config, "SMTP_TRANSFER.PORT");
 		TransferSMTP.PoolSize = get_int(config, "SMTP_TRANSFER.POOL");
+		TransferSMTP.Host = get_string_or_empty(config, "SMTP_TRANSFER.HOST");
+		TransferSMTP.Tls = get_string_or_empty(config, "SMTP_TRANSFER.TLS");
+		TransferSMTP.Certificate = get_string_or_empty(config, "SMTP_TRANSFER.CERTIFICATE");
+		TransferSMTP.CertificateKey = get_string_or_empty(config, "SMTP_TRANSFER.CERTIFICATE_KEY");
 
 		DeriverSMTP.Enable = get_bool(config, "SMTP_DELIVER.ENABLE");
 		DeriverSMTP.Port = get_int(config, "SMTP_DELIVER.PORT");
 		DeriverSMTP.PoolSize = get_int(config, "SMTP_DELIVER.POOL");
+		DeriverSMTP.Host = get_string_or_empty(config, "SMTP_DELIVER.HOST");
+		DeriverSMTP.Tls = get_string_or_empty(config, "SMTP_DELIVER.TLS");
+		DeriverSMTP.Certificate = get_string_or_empty(config, "SMTP_DELIVER.CERTIFICATE");
+		DeriverSMTP.CertificateKey = get_string_or_empty(config, "SMTP_DELIVER.CERTIFICATE_KEY");
 
 		IMAP.Enable = get_bool(config, "IMAP.ENABLE");
 		IMAP.Port = get_int(config, "IMAP.PORT");
 		IMAP.PoolSize = get_int(config, "IMAP.POOL");
+		IMAP.Host = get_string_or_empty(config, "IMAP.HOST");
+		IMAP.Tls = get_string_or_empty(config, "IMAP.TLS");
+		IMAP.Certificate = get_string_or_empty(config, "IMAP.CERTIFICATE");
+		IMAP.CertificateKey = get_string_or_empty(config, "IMAP.CERTIFICATE_KEY");
 
 		POP.Enable = get_bool(config, "POP.ENABLE");
 		POP.Port = get_int(config, "POP.PORT");
 		POP.PoolSize = get_int(config, "POP.POOL");
+		POP.Host = get_string_or_empty(config, "POP.HOST");
+		POP.Tls = get_string_or_empty(config, "POP.TLS");
+		POP.Certificate = get_string_or_empty(config, "POP.CERTIFICATE");
+		POP.CertificateKey = get_string_or_empty(config, "POP.CERTIFICATE_KEY");
 	}
 
 	//必須キーが無ければ明示的に落とす（黙って既定値で動かさない）
@@ -189,5 +244,10 @@ public class Config {
 		Object value = config.get(key);
 		if (value == null) return null;
 		return String.valueOf(value);
+	}
+
+	private static String get_string_or_empty(HashMap<String, Object> config, String key) {
+		String value = get_string(config, key);
+		return value == null ? "" : value;
 	}
 }

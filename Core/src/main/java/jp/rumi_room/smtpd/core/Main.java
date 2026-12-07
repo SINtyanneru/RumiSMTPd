@@ -82,19 +82,41 @@ public class Main {
 		logger.print(SeverityLevel.Ok, "ﾌﾟﾗｸﾞｲﾝを初期化しました");
 
 		if (Config.TransferSMTP.Enable) {
-			SMTPServer.start(Config.TransferSMTP.Port, Config.TransferSMTP.PoolSize, false);
+			SMTPServer.start(Config.TransferSMTP.Port, Config.TransferSMTP.PoolSize, false,
+				Config.TransferSMTP.Host, TlsUtil.parse_mode(Config.TransferSMTP.Tls),
+				ssl_context(Config.TransferSMTP.Certificate, Config.TransferSMTP.CertificateKey, Config.TransferSMTP.Tls));
 		}
 		if (Config.DeriverSMTP.Enable) {
-			SMTPServer.start(Config.DeriverSMTP.Port, Config.DeriverSMTP.PoolSize, true);
+			SMTPServer.start(Config.DeriverSMTP.Port, Config.DeriverSMTP.PoolSize, true,
+				Config.DeriverSMTP.Host, TlsUtil.parse_mode(Config.DeriverSMTP.Tls),
+				ssl_context(Config.DeriverSMTP.Certificate, Config.DeriverSMTP.CertificateKey, Config.DeriverSMTP.Tls));
 		}
 		//配送ワーカーはキューとバウンス配送のため常時起動
 		DeliveryWorker.start();
 		if (Config.POP.Enable) {
-			new Pop3Server(Config.POP.Port, Config.POP.PoolSize).start();
+			new Pop3Server(Config.POP.Port, Config.POP.PoolSize, Config.POP.Host,
+				TlsUtil.parse_mode(Config.POP.Tls),
+				ssl_context(Config.POP.Certificate, Config.POP.CertificateKey, Config.POP.Tls)).start();
 		}
 		if (Config.IMAP.Enable) {
-			new ImapServer(Config.IMAP.Port, Config.IMAP.PoolSize).start();
+			new ImapServer(Config.IMAP.Port, Config.IMAP.PoolSize, Config.IMAP.Host,
+				TlsUtil.parse_mode(Config.IMAP.Tls),
+				ssl_context(Config.IMAP.Certificate, Config.IMAP.CertificateKey, Config.IMAP.Tls)).start();
 		}
+	}
+
+	/**
+	 * TLSを使うサーバー向けにSSLContextを作る（証明書はサーバー個別→[TLS]既定の順）
+	 */
+	private static javax.net.ssl.SSLContext ssl_context(String certificate, String certificate_key, String tls) {
+		if (TlsUtil.parse_mode(tls) == TlsUtil.Mode.PLAIN) return null;
+		String cert = certificate.equals("") ? Config.Tls.Certificate : certificate;
+		String key = certificate_key.equals("") ? Config.Tls.CertificateKey : certificate_key;
+		if (cert.equals("") || key.equals("")) {
+			logger.print(SeverityLevel.Error, "TLSを使うのに証明書（CERTIFICATE/CERTIFICATE_KEY）が設定されていません");
+			System.exit(1);
+		}
+		return TlsUtil.load_context(cert, key);
 	}
 
 	/**

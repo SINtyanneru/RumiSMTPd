@@ -5,27 +5,43 @@
 #HELO名・Authentication-Results等に使う自ホスト名。空ならホスト名の自動取得
 HOSTNAME=""
 
+#TLS証明書の既定（Let's Encryptのfullchain.pem/privkey.pemがそのまま使える）
+#各サーバーにCERTIFICATE/CERTIFICATE_KEYを書くとそちらが優先される
+[TLS]
+CERTIFICATE=""
+CERTIFICATE_KEY=""
+
 #配送受け取り側SMTP（MXが受ける側）
+#HOST: 待ち受けアドレス（空なら全インターフェース）
+#TLS: 空=平文 / "TLS"=ポート自体がTLS / "STARTTLS"
 [SMTP_TRANSFER]
 ENABLE=true
 PORT=25
 POOL=10
+HOST=""
+TLS="STARTTLS"
 
 #提出側SMTP（認証必須。メールクライアントが送る側）
 [SMTP_DELIVER]
 ENABLE=true
 PORT=587
 POOL=10
+HOST=""
+TLS="STARTTLS"
 
 [IMAP]
 ENABLE=true
-PORT=143
+PORT=993
 POOL=20
+HOST=""
+TLS="TLS"
 
 [POP]
 ENABLE=true
-PORT=110
+PORT=995
 POOL=10
+HOST=""
+TLS="TLS"
 
 #DMARC（DNSへ公開する値の正本。集計レポートの宛先）
 [DMARC]

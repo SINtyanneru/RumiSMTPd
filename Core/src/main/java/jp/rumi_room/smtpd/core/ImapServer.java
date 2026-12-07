@@ -33,16 +33,22 @@ import jp.rumi_room.smtpd.api.Mailbox.MailboxProvider;
 public class ImapServer {
 	private final int port;
 	private final ExecutorService pool;
+	private final String host;
+	private final TlsUtil.Mode tls_mode;
+	private final javax.net.ssl.SSLContext ssl_context;
 
-	public ImapServer(int port, int pool_size) {
+	public ImapServer(int port, int pool_size, String host, TlsUtil.Mode tls_mode, javax.net.ssl.SSLContext ssl_context) {
 		this.port = port;
 		this.pool = Executors.newFixedThreadPool(pool_size);
+		this.host = host;
+		this.tls_mode = tls_mode;
+		this.ssl_context = ssl_context;
 	}
 
 	public void start() {
 		Thread thread = new Thread(() -> {
 			try {
-				ServerSocket server = new ServerSocket(port);
+				ServerSocket server = TlsUtil.server_socket(port, host, tls_mode, ssl_context);
 				Main.logger.print(su.rumishistem.rumi_java_logger.SeverityLevel.Ok, "IMAPサーバーを起動しました（ポート" + port + "）");
 
 				Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
@@ -57,7 +63,7 @@ public class ImapServer {
 
 				while (true) {
 					Socket sock = server.accept();
-					pool.submit(() -> new ImapSession(sock).run());
+					pool.submit(() -> new ImapSession(sock, tls_mode, ssl_context).run());
 				}
 			} catch (IOException ex) {
 				Main.logger.print(su.rumishistem.rumi_java_logger.SeverityLevel.Error, "IMAPサーバー起動に失敗: " + ex.getMessage());
@@ -68,7 +74,10 @@ public class ImapServer {
 	}
 
 	private static class ImapSession {
-		private final Socket sock;
+		private Socket sock;
+		private final TlsUtil.Mode tls_mode;
+		private final javax.net.ssl.SSLContext ssl_context;
+		private boolean tls_active;
 		private InputStream in;
 		private OutputStream out;
 		private Mailbox mailbox;
@@ -76,8 +85,11 @@ public class ImapServer {
 		private boolean read_only;
 		private List<MailSummary> mail_list = new ArrayList<MailSummary>();
 
-		ImapSession(Socket sock) {
+		ImapSession(Socket sock, TlsUtil.Mode tls_mode, javax.net.ssl.SSLContext ssl_context) {
 			this.sock = sock;
+			this.tls_mode = tls_mode;
+			this.ssl_context = ssl_context;
+			this.tls_active = tls_mode == TlsUtil.Mode.TLS;
 		}
 
 		void run() {
@@ -101,6 +113,16 @@ public class ImapServer {
 			}
 		}
 
+		private String capability_text() {
+			String text = "IMAP4rev1 UIDPLUS MOVE IDLE";
+			if (tls_mode == TlsUtil.Mode.STARTTLS && tls_active == false) {
+				text += " STARTTLS LOGINDISABLED";
+			} else {
+				text += " AUTH=PLAIN";
+			}
+			return text;
+		}
+
 		private boolean handle(String line) throws IOException {
 			int space = line.indexOf(' ');
 			if (space < 0) {
@@ -115,8 +137,22 @@ public class ImapServer {
 
 			switch (command) {
 				case "CAPABILITY": {
-					send_line("* CAPABILITY IMAP4rev1 UIDPLUS MOVE IDLE AUTH=PLAIN");
+					send_line("* CAPABILITY " + capability_text());
 					ok(tag, "CAPABILITY completed");
+					return true;
+				}
+				case "STARTTLS": {
+					if (tls_mode != TlsUtil.Mode.STARTTLS || tls_active || mailbox != null) {
+						no(tag, "STARTTLS not available");
+						return true;
+					}
+					ok(tag, "Begin TLS negotiation");
+					sock = TlsUtil.upgrade(sock, ssl_context);
+					in = sock.getInputStream();
+					out = new BufferedOutputStream(sock.getOutputStream());
+					tls_active = true;
+					selected_folder = null;
+					mail_list = new ArrayList<MailSummary>();
 					return true;
 				}
 				case "NOOP": {
@@ -130,6 +166,10 @@ public class ImapServer {
 					return false;
 				}
 				case "LOGIN": {
+					if (tls_mode == TlsUtil.Mode.STARTTLS && tls_active == false) {
+						no(tag, "[PRIVACYREQUIRED] TLS required");
+						return true;
+					}
 					List<Object> token_list = tokenize(args);
 					if (token_list.size() < 2) {
 						no(tag, "LOGIN requires user and password");
@@ -139,6 +179,10 @@ public class ImapServer {
 					return true;
 				}
 				case "AUTHENTICATE": {
+					if (tls_mode == TlsUtil.Mode.STARTTLS && tls_active == false) {
+						no(tag, "[PRIVACYREQUIRED] TLS required");
+						return true;
+					}
 					if (args.trim().equalsIgnoreCase("PLAIN") == false) {
 						no(tag, "unsupported authentication mechanism");
 						return true;

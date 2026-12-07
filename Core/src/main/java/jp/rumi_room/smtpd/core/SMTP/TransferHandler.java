@@ -23,10 +23,10 @@ public class TransferHandler {
 	//1行の最大文字数（ISO-8859-1なので文字数＝バイト数）
 	private final static int MAX_LINE = 1000;
 
-	private final Socket socket;
+	private Socket socket;
 	private final String session_id = UUID.randomUUID().toString();
-	private final BufferedReader in;
-	private final BufferedWriter out;
+	private BufferedReader in;
+	private BufferedWriter out;
 
 	private String helo_domain;
 	private String mail_from;
@@ -35,10 +35,16 @@ public class TransferHandler {
 	private String message_id;
 	private String authenticated_user;
 	private final boolean submission;
+	private final jp.rumi_room.smtpd.core.TlsUtil.Mode tls_mode;
+	private final javax.net.ssl.SSLContext ssl_context;
+	private boolean tls_active;
 
-	public TransferHandler(Socket socket, boolean submission) throws IOException {
+	public TransferHandler(Socket socket, boolean submission, jp.rumi_room.smtpd.core.TlsUtil.Mode tls_mode, javax.net.ssl.SSLContext ssl_context) throws IOException {
 		this.socket = socket;
 		this.submission = submission;
+		this.tls_mode = tls_mode;
+		this.ssl_context = ssl_context;
+		this.tls_active = tls_mode == jp.rumi_room.smtpd.core.TlsUtil.Mode.TLS;
 		this.in = new BufferedReader(new InputStreamReader(socket.getInputStream(), "ISO-8859-1"));
 		this.out = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), "ISO-8859-1"));
 		this.rcpt_list = new ArrayList<String>();
@@ -74,10 +80,30 @@ public class TransferHandler {
 						reset_transaction();
 						helo_domain = parts.length >= 2 ? parts[1] : "";
 						send("250-SIZE " + MAX_SIZE);
-						if (CoreAPI.mailbox_provider != null) {
+						if (tls_mode == jp.rumi_room.smtpd.core.TlsUtil.Mode.STARTTLS && tls_active == false) {
+							send("250-STARTTLS");
+						}
+						if (CoreAPI.mailbox_provider != null && (tls_mode == jp.rumi_room.smtpd.core.TlsUtil.Mode.PLAIN || tls_active)) {
 							send("250-AUTH PLAIN LOGIN");
 						}
 						send("250 RumiSMTPd");
+						break;
+					}
+
+					case "STARTTLS": {
+						if (tls_mode != jp.rumi_room.smtpd.core.TlsUtil.Mode.STARTTLS || tls_active) {
+							send("454 4.7.0 TLS not available");
+							break;
+						}
+						send("220 2.0.0 Ready to start TLS");
+						socket = jp.rumi_room.smtpd.core.TlsUtil.upgrade(socket, ssl_context);
+						this.in = new BufferedReader(new InputStreamReader(socket.getInputStream(), "ISO-8859-1"));
+						this.out = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), "ISO-8859-1"));
+						tls_active = true;
+						//TLS開始前の状態は捨てる（RFC 3207）
+						reset_transaction();
+						helo_domain = null;
+						authenticated_user = null;
 						break;
 					}
 
@@ -159,6 +185,10 @@ public class TransferHandler {
 
 	private void handle_mail(String line) throws IOException {
 		//提出側は認証必須（配送受け取り側は認証なしでローカル配送を受ける）
+		if (submission && tls_mode == jp.rumi_room.smtpd.core.TlsUtil.Mode.STARTTLS && tls_active == false) {
+			send("530 5.7.0 Must issue a STARTTLS command first");
+			return;
+		}
 		if (submission && authenticated_user == null) {
 			send("530 5.7.0 Authentication required");
 			return;
