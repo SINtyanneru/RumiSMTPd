@@ -58,6 +58,14 @@ public class TlsUtil {
 			SSLContext context = SSLContext.getInstance("TLS");
 			context.init(kmf.getKeyManagers(), null, null);
 			return context;
+		} catch (java.nio.file.NoSuchFileException ex) {
+			System.err.println("TLS証明書ファイルが見つかりません: " + ex.getFile());
+			System.exit(1);
+			return null;
+		} catch (java.nio.file.AccessDeniedException ex) {
+			System.err.println("TLS証明書ファイルが読めません（権限不足）: " + ex.getFile());
+			System.exit(1);
+			return null;
 		} catch (Exception ex) {
 			System.err.println("TLS証明書の読み込みに失敗: " + ex.getMessage());
 			System.exit(1);
