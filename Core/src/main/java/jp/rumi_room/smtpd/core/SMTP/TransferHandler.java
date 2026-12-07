@@ -163,6 +163,33 @@ public class TransferHandler {
 		out.flush();
 	}
 
+	/**
+	 * Receivedヘッダーを作って先頭に付ける（RFC 5321/3848）
+	 */
+	private byte[] prepend_received(byte[] data) {
+		String protocol = "ESMTP";
+		if (tls_active && authenticated_user != null) protocol = "ESMTPSA";
+		else if (tls_active) protocol = "ESMTPS";
+		else if (authenticated_user != null) protocol = "ESMTPA";
+		String from_host = (helo_domain == null || helo_domain.equals("")) ? "[" + remote_ip() + "]" : helo_domain;
+		String date = java.time.ZonedDateTime.now().format(java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME);
+		StringBuilder sb = new StringBuilder();
+		sb.append("Received: from ").append(from_host).append(" ([").append(remote_ip()).append("])\r\n");
+		sb.append("\tby ").append(CoreAPI.hostname).append(" with ").append(protocol);
+		sb.append(" id ").append(message_id);
+		int total_rcpt = rcpt_list.size() + relay_rcpt_list.size();
+		if (total_rcpt == 1) {
+			String rcpt = rcpt_list.isEmpty() ? relay_rcpt_list.get(0) : rcpt_list.get(0);
+			sb.append("\r\n\tfor <").append(rcpt).append(">");
+		}
+		sb.append("; ").append(date).append("\r\n");
+		byte[] head = sb.toString().getBytes(StandardCharsets.ISO_8859_1);
+		byte[] out = new byte[head.length + data.length];
+		System.arraycopy(head, 0, out, 0, head.length);
+		System.arraycopy(data, 0, out, head.length, data.length);
+		return out;
+	}
+
 	private void reset_transaction() {
 		mail_from = null;
 		rcpt_list.clear();
@@ -349,6 +376,9 @@ public class TransferHandler {
 		}
 		data = data_end_event.data();
 		String folder = data_end_event.folder();
+
+		//Receivedヘッダーを最上段に付ける
+		data = prepend_received(data);
 
 		//ローカル宛ては受信イベントを配る（メールボックス側の失敗は451で再送させる）
 		if (rcpt_list.isEmpty() == false) {
