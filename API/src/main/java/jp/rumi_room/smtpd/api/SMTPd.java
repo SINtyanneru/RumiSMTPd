@@ -2,6 +2,7 @@ package jp.rumi_room.smtpd.api;
 
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -67,6 +68,20 @@ public class SMTPd {
 	 */
 	public static String server_hostname() {
 		return CoreAPI.hostname == null ? "localhost" : CoreAPI.hostname;
+	}
+
+	/**
+	 * DKIM署名の設定一覧を取得します（CoreのConfig.iniの[DKIM_<domain>]）
+	 */
+	public static List<DkimConfig> dkim_config_list() {
+		return CoreAPI.dkim_config_list;
+	}
+
+	/**
+	 * DMARC集計レポートの宛先を取得します（DNSへ公開する値の正本）
+	 */
+	public static String dmarc_rua() {
+		return CoreAPI.dmarc_rua;
 	}
 
 	/**

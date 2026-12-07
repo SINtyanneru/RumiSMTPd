@@ -14,6 +14,24 @@ public class Config {
 	}
 
 	/**
+	 * DKIM署名（[DKIM_<domain>]セクション。複数ドメイン可）
+	 */
+	public static class Dkim {
+		public record Entry(String domain, String selector, String key_path) {
+		}
+
+		public static List<Entry> entry_list = List.of();
+	}
+
+	/**
+	 * DMARC（DNSへ公開する値の正本）
+	 */
+	public static class Dmarc {
+		//集計レポートの宛先（rua）。空なら公開しない
+		public static String Rua = "";
+	}
+
+	/**
 	 * 配送受け取り側SMTP
 	 */
 	public static class TransferSMTP {
@@ -86,8 +104,8 @@ public class Config {
 						try {
 							config.put(key, Integer.parseInt(value));
 						} catch (NumberFormatException ex) {
-							System.err.println("Config.ini の数値が不正です: " + key + "=" + value);
-							System.exit(1);
+							//数値でなければ文字列として受ける
+							config.put(key, value);
 						}
 					}
 				}
@@ -97,7 +115,35 @@ public class Config {
 		}
 
 		Object hostname = config.get("GENERAL.HOSTNAME");
-		if (hostname != null) General.Hostname = (String)hostname;
+		if (hostname != null) General.Hostname = String.valueOf(hostname);
+
+		String rua = get_string(config, "DMARC.RUA");
+		if (rua != null) Dmarc.Rua = rua;
+
+		//[DKIM_<domain>]セクションを集める（キーは DKIM_<domain>.SELECTOR の形）
+		HashMap<String, String> dkim_selector = new HashMap<>();
+		HashMap<String, String> dkim_key = new HashMap<>();
+		for (String key : config.keySet()) {
+			if (key.startsWith("DKIM_") == false) continue;
+			int dot = key.lastIndexOf('.');
+			String domain = key.substring(5, dot);
+			String sub = key.substring(dot + 1);
+			if (sub.equals("SELECTOR")) dkim_selector.put(domain, get_string(config, key));
+			if (sub.equals("KEY")) dkim_key.put(domain, get_string(config, key));
+		}
+		ArrayList<Dkim.Entry> dkim_list = new ArrayList<>();
+		for (String domain : dkim_selector.keySet()) {
+			String key_path = dkim_key.get(domain);
+			if (key_path == null) key_path = "dkim-" + domain + ".key";
+			dkim_list.add(new Dkim.Entry(domain, dkim_selector.get(domain), key_path));
+		}
+		for (String domain : dkim_key.keySet()) {
+			if (dkim_selector.containsKey(domain) == false) {
+				System.err.println("Config.ini の [DKIM_" + domain + "] に SELECTOR がありません");
+				System.exit(1);
+			}
+		}
+		Dkim.entry_list = dkim_list;
 
 		TransferSMTP.Enable = get_bool(config, "SMTP_TRANSFER.ENABLE");
 		TransferSMTP.Port = get_int(config, "SMTP_TRANSFER.PORT");
@@ -132,6 +178,16 @@ public class Config {
 			System.err.println("Config.ini にキーがありません: " + key);
 			System.exit(1);
 		}
+		if ((value instanceof Integer) == false) {
+			System.err.println("Config.ini の数値が不正です: " + key + "=" + value);
+			System.exit(1);
+		}
 		return (int)value;
+	}
+
+	private static String get_string(HashMap<String, Object> config, String key) {
+		Object value = config.get(key);
+		if (value == null) return null;
+		return String.valueOf(value);
 	}
 }

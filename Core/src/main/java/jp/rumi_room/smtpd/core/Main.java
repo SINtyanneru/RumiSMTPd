@@ -65,6 +65,11 @@ public class Main {
 			CoreAPI.hostname = Config.General.Hostname;
 		}
 
+		CoreAPI.dkim_config_list = Config.Dkim.entry_list.stream()
+			.map(e -> new jp.rumi_room.smtpd.api.DkimConfig(e.domain(), e.selector(), e.key_path()))
+			.toList();
+		CoreAPI.dmarc_rua = Config.Dmarc.Rua;
+
 		logger.print(SeverityLevel.Ok, "APIを初期化しました");
 
 		try {

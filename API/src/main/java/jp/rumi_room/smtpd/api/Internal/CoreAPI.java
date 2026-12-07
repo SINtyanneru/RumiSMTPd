@@ -2,8 +2,10 @@ package jp.rumi_room.smtpd.api.Internal;
 
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
+import jp.rumi_room.smtpd.api.DkimConfig;
 import jp.rumi_room.smtpd.api.MailSigner;
 import jp.rumi_room.smtpd.api.Mailbox.MailboxProvider;
 import jp.rumi_room.smtpd.api.Type.Plugin;
@@ -32,6 +34,12 @@ public class CoreAPI {
 
 	//このサーバーのホスト名（Coreが置く）
 	public static String hostname;
+
+	//DKIM署名の設定一覧（CoreのConfig.iniから置く）
+	public static List<DkimConfig> dkim_config_list = List.of();
+
+	//DMARC集計レポートの宛先（DNSへ公開する値の正本。CoreのConfig.iniから置く）
+	public static String dmarc_rua = "";
 
 	public static void set_logger_info_hook(LoggerHook hook) {
 		logger_info_hook = hook;

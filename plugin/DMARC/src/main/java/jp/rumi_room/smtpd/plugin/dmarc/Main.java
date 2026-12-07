@@ -165,56 +165,29 @@ public class Main implements PluginEntryPoint{
 	}
 
 	/**
-	 * dkim.conf（domain= / selector= / key=鍵ファイル名）があれば署名を有効化する。
-	 * 空行で区切って複数ドメイン分を書ける。key=省略時は dkim-<domain>.key
-	 * （1件だけのときは従来どおり dkim.key）。
-	 * 鍵ファイルが無ければ生成して保存し、DNSへ載せるレコードをログに出す。
+	 * CoreのConfig.iniの[DKIM_<domain>]があれば署名を有効化する。
+	 * 鍵ファイル（作業ディレクトリからの相対パス）が無ければ生成して保存し、
+	 * DNSへ載せるレコードをログに出す。
 	 */
 	private void load_dkim_signer() {
-		Optional<Path> dir_opt = SMTPd.plugin_directory(ID);
-		if (dir_opt.isEmpty()) return;
-		Path dir = dir_opt.get();
-		Path conf_path = dir.resolve("dkim.conf");
-		if (Files.exists(conf_path) == false) {
-			SMTPd.log_print_info(ID, "dkim.confが無いためDKIM署名は無効");
+		java.util.List<jp.rumi_room.smtpd.api.DkimConfig> config_list = SMTPd.dkim_config_list();
+		if (config_list.isEmpty()) {
+			SMTPd.log_print_info(ID, "DKIM設定が無いためDKIM署名は無効");
 			return;
 		}
 
+		String rua = SMTPd.dmarc_rua();
+		if (rua.equals("") == false) {
+			SMTPd.log_print_info(ID, "DMARC rua（DNS公開値）: rua=mailto:" + rua);
+		}
+
 		try {
-			java.util.List<java.util.Map<String, String>> block_list = new java.util.ArrayList<>();
-			java.util.Map<String, String> block = new java.util.HashMap<>();
-			for (String line : Files.readAllLines(conf_path)) {
-				String trimmed = line.trim();
-				if (trimmed.isEmpty()) {
-					if (block.isEmpty() == false) {
-						block_list.add(block);
-						block = new java.util.HashMap<>();
-					}
-					continue;
-				}
-				if (trimmed.startsWith("#")) continue;
-				int eq = trimmed.indexOf('=');
-				if (eq < 0) continue;
-				block.put(trimmed.substring(0, eq).trim(), trimmed.substring(eq + 1).trim());
-			}
-			if (block.isEmpty() == false) block_list.add(block);
-			if (block_list.isEmpty()) {
-				SMTPd.log_print_failed(ID, "dkim.confに設定がありません");
-				return;
-			}
-
 			java.util.Map<String, DkimSigner> signer_map = new java.util.HashMap<>();
-			for (java.util.Map<String, String> entry : block_list) {
-				String domain = entry.get("domain");
-				String selector = entry.get("selector");
-				if (domain == null || selector == null) {
-					SMTPd.log_print_failed(ID, "dkim.confにdomain/selectorが無いブロックがあります");
-					continue;
-				}
-				String key_name = entry.get("key");
-				if (key_name == null) key_name = block_list.size() == 1 ? "dkim.key" : "dkim-" + domain + ".key";
+			for (jp.rumi_room.smtpd.api.DkimConfig entry : config_list) {
+				String domain = entry.domain();
+				String selector = entry.selector();
+				Path key_path = Path.of(entry.key_path());
 
-				Path key_path = dir.resolve(key_name);
 				PrivateKey key;
 				String public_base64;
 				if (Files.exists(key_path)) {
@@ -230,7 +203,7 @@ public class Main implements PluginEntryPoint{
 						+ "\n-----END PRIVATE KEY-----\n";
 					Files.writeString(key_path, pem);
 					public_base64 = Base64.getEncoder().encodeToString(pair.getPublic().getEncoded());
-					SMTPd.log_print_ok(ID, "DKIM鍵を生成しました: " + key_name);
+					SMTPd.log_print_ok(ID, "DKIM鍵を生成しました: " + entry.key_path());
 				}
 
 				DkimSigner signer = new DkimSigner(domain, selector, key);
@@ -240,7 +213,7 @@ public class Main implements PluginEntryPoint{
 				SMTPd.log_print_info(ID, "DNSレコード: " + selector + "._domainkey." + domain + " TXT \"v=DKIM1; k=" + k + "; p=" + public_base64 + "\"");
 			}
 			if (signer_map.isEmpty()) {
-				SMTPd.log_print_failed(ID, "dkim.confから有効な署名設定を作れませんでした");
+				SMTPd.log_print_failed(ID, "DKIM設定から有効な署名設定を作れませんでした");
 				return;
 			}
 

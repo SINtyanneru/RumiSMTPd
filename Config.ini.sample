@@ -26,3 +26,12 @@ POOL=20
 ENABLE=true
 PORT=110
 POOL=10
+
+#DMARC（DNSへ公開する値の正本。集計レポートの宛先）
+[DMARC]
+RUA=""
+
+#DKIM署名（ドメインごとに [DKIM_<domain>] を書く。鍵が無ければ生成される）
+#[DKIM_example.jp]
+#SELECTOR="s1"
+#KEY="dkim-example.jp.key"
