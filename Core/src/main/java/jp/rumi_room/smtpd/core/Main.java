@@ -19,8 +19,10 @@ import su.rumishistem.rumi_java_logger.*;
 public class Main {
 	public static RumiJavaLogger logger;
 
-	public static void main(String[] args) {
+	public static void main(String[] args) throws IOException {
 		logger = new RumiJavaLogger();
+
+		Config.load();
 
 		try {
 			logger.hijack_std(SeverityLevel.Debug);
