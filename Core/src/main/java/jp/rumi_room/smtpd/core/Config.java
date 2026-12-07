@@ -32,14 +32,6 @@ public class Config {
 	}
 
 	/**
-	 * TLS証明書の既定（NGINXのhttpレベルのssl_certificate相当）
-	 */
-	public static class Tls {
-		public static String Certificate = "";
-		public static String CertificateKey = "";
-	}
-
-	/**
 	 * 配送受け取り側SMTP
 	 */
 	public static class TransferSMTP {
@@ -50,7 +42,7 @@ public class Config {
 		public static String Host = "";
 		//TLS方式（空=平文 / TLS=ポート自体がTLS / STARTTLS）
 		public static String Tls = "";
-		//証明書・秘密鍵のパス（空なら[TLS]の既定を使う）
+		//証明書・秘密鍵のパス（TLSを使うサーバーは必須）
 		public static String Certificate = "";
 		public static String CertificateKey = "";
 	}
@@ -66,7 +58,7 @@ public class Config {
 		public static String Host = "";
 		//TLS方式（空=平文 / TLS=ポート自体がTLS / STARTTLS）
 		public static String Tls = "";
-		//証明書・秘密鍵のパス（空なら[TLS]の既定を使う）
+		//証明書・秘密鍵のパス（TLSを使うサーバーは必須）
 		public static String Certificate = "";
 		public static String CertificateKey = "";
 	}
@@ -82,7 +74,7 @@ public class Config {
 		public static String Host = "";
 		//TLS方式（空=平文 / TLS=ポート自体がTLS / STARTTLS）
 		public static String Tls = "";
-		//証明書・秘密鍵のパス（空なら[TLS]の既定を使う）
+		//証明書・秘密鍵のパス（TLSを使うサーバーは必須）
 		public static String Certificate = "";
 		public static String CertificateKey = "";
 	}
@@ -98,7 +90,7 @@ public class Config {
 		public static String Host = "";
 		//TLS方式（空=平文 / TLS=ポート自体がTLS / STARTTLS）
 		public static String Tls = "";
-		//証明書・秘密鍵のパス（空なら[TLS]の既定を使う）
+		//証明書・秘密鍵のパス（TLSを使うサーバーは必須）
 		public static String Certificate = "";
 		public static String CertificateKey = "";
 	}
@@ -152,9 +144,6 @@ public class Config {
 
 		Object hostname = config.get("GENERAL.HOSTNAME");
 		if (hostname != null) General.Hostname = String.valueOf(hostname);
-
-		Tls.Certificate = get_string_or_empty(config, "TLS.CERTIFICATE");
-		Tls.CertificateKey = get_string_or_empty(config, "TLS.CERTIFICATE_KEY");
 
 		String rua = get_string(config, "DMARC.RUA");
 		if (rua != null) Dmarc.Rua = rua;

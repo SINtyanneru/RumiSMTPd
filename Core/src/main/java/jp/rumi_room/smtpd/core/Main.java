@@ -106,17 +106,15 @@ public class Main {
 	}
 
 	/**
-	 * TLSを使うサーバー向けにSSLContextを作る（証明書はサーバー個別→[TLS]既定の順）
+	 * TLSを使うサーバー向けにSSLContextを作る（証明書はサーバー個別指定）
 	 */
 	private static javax.net.ssl.SSLContext ssl_context(String certificate, String certificate_key, String tls) {
 		if (TlsUtil.parse_mode(tls) == TlsUtil.Mode.PLAIN) return null;
-		String cert = certificate.equals("") ? Config.Tls.Certificate : certificate;
-		String key = certificate_key.equals("") ? Config.Tls.CertificateKey : certificate_key;
-		if (cert.equals("") || key.equals("")) {
+		if (certificate.equals("") || certificate_key.equals("")) {
 			logger.print(SeverityLevel.Error, "TLSを使うのに証明書（CERTIFICATE/CERTIFICATE_KEY）が設定されていません");
 			System.exit(1);
 		}
-		return TlsUtil.load_context(cert, key);
+		return TlsUtil.load_context(certificate, certificate_key);
 	}
 
 	/**
