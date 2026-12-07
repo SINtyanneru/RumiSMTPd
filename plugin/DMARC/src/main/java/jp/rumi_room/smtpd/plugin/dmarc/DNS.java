@@ -1,0 +1,138 @@
+package jp.rumi_room.smtpd.plugin.dmarc;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+import javax.naming.*;
+import javax.naming.directory.*;
+
+public class DNS {
+	/**
+	 * SPFレコード取得の結果。recordがnullならレコードなし（none）。
+	 * permerrorはv=spf1が2つ以上ある等の恒久エラー。
+	 */
+	public record SpfResult(String record, boolean permerror) {}
+
+	public static SpfResult get_spf(String domain) {
+		Optional<String[]> record_list = get_record(domain, "TXT");
+		if (record_list.isEmpty()) return new SpfResult(null, false);
+
+		String found = null;
+		for (String record : record_list.get()) {
+			//長いTXTは "\"前半\" \"後半\"" の形で来るので、引用符を外して繋ぐ
+			record = record.replace("\" \"", "").replace("\"", "");
+			if (record.toLowerCase().startsWith("v=spf1 ") || record.equalsIgnoreCase("v=spf1")) {
+				if (found != null) return new SpfResult(null, true); //v=spf1が2つ以上はpermerror
+				found = record;
+			}
+		}
+
+		return new SpfResult(found, false);
+	}
+
+	public static Optional<String[]> get_a(String domain) {
+		Optional<String[]> record_list = get_record(domain, "A");
+
+		return record_list;
+	}
+
+
+	public static Optional<String[]> get_aaaa(String domain) {
+		Optional<String[]> record_list = get_record(domain, "AAAA");
+
+		return record_list;
+	}
+
+	public static Optional<String[]> get_mx(String domain) {
+		Optional<String[]> record_list = get_record(domain, "MX");
+
+		return record_list;
+	}
+
+	/**
+	 * TXTレコードを引用符外し・結合済みの文字列リストで返す（DKIM鍵など用）
+	 */
+	public static List<String> get_txt_joined(String domain) {
+		Optional<String[]> record_list = get_record(domain, "TXT");
+		if (record_list.isEmpty()) return List.of();
+
+		List<String> out = new ArrayList<String>();
+		for (String record : record_list.get()) {
+			out.add(record.replace("\" \"", "").replace("\"", ""));
+		}
+		return out;
+	}
+
+	public static Optional<String[]> get_ptr(String reversed_name) {
+		Optional<String[]> record_list = get_record(reversed_name, "PTR");
+
+		return record_list;
+	}
+
+	//テスト用ゾーン（-Drumismtpd.dns.zonefile=パス で有効化。1行1レコード: 名前 種別 値）
+	private static Map<String, Map<String, List<String>>> zone_cache;
+
+	private static Optional<String[]> get_record_from_zone(String domain, String type) {
+		if (zone_cache == null) {
+			zone_cache = new HashMap<String, Map<String, List<String>>>();
+			try {
+				for (String line : Files.readAllLines(Path.of(System.getProperty("rumismtpd.dns.zonefile")))) {
+					String trimmed = line.trim();
+					if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
+					String[] part_list = trimmed.split("\\s+", 3);
+					if (part_list.length < 3) continue;
+					zone_cache
+						.computeIfAbsent(part_list[0].toLowerCase(), k -> new HashMap<String, List<String>>())
+						.computeIfAbsent(part_list[1].toUpperCase(), k -> new ArrayList<String>())
+						.add(part_list[2]);
+				}
+			} catch (IOException ex) {
+				ex.printStackTrace();
+			}
+		}
+
+		Map<String, List<String>> by_type = zone_cache.get(domain.toLowerCase());
+		if (by_type == null) return Optional.empty();
+		List<String> value_list = by_type.get(type.toUpperCase());
+		if (value_list == null) return Optional.empty();
+		return Optional.of(value_list.toArray(new String[0]));
+	}
+
+	private static  Optional<String[]> get_record(String domain, String type) {
+		if (System.getProperty("rumismtpd.dns.zonefile") != null) return get_record_from_zone(domain, type);
+
+		Hashtable<String, String> env = new Hashtable<String, String>();
+		env.put("java.naming.factory.initial", "com.sun.jndi.dns.DnsContextFactory");
+
+		//テスト用: -Drumismtpd.dns.server=127.0.0.1:5353 で参照先DNSを差し替える
+		String dns_server = System.getProperty("rumismtpd.dns.server");
+		if (dns_server != null) env.put("java.naming.provider.url", "dns://" + dns_server);
+
+		//DNSが遅いときにSMTPセッションを長く止めないため
+		env.put("com.sun.jndi.dns.timeout.initial", "5000");
+		env.put("com.sun.jndi.dns.timeout.retries", "2");
+
+		try {
+			DirContext ctx = new InitialDirContext(env);
+			try {
+				Attributes attrs = ctx.getAttributes("dns:///" + domain, new String[] { type });
+				Attribute txt = attrs.get(type);
+				if (txt == null) return Optional.empty();
+
+				String[] found = new String[txt.size()];
+				for (int i = 0; i < txt.size(); i++) {
+					String value = txt.get(i).toString();
+					found[i] = value;
+				}
+				return Optional.of(found);
+			} finally {
+				ctx.close();
+			}
+		} catch (NameNotFoundException ex) {
+			return Optional.empty(); //ドメイン自体が無い → none
+		} catch (NamingException ex) {
+			return Optional.empty(); //DNSエラー → temperror扱い（denyはしない）
+		}
+	}
+}
