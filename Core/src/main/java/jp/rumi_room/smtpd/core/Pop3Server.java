@@ -26,10 +26,11 @@ import jp.rumi_room.smtpd.api.Mailbox.MailboxProvider;
  */
 public class Pop3Server {
 	private final int port;
-	private final ExecutorService pool = Executors.newFixedThreadPool(10);
+	private final ExecutorService pool;
 
-	public Pop3Server(int port) {
+	public Pop3Server(int port, int pool_size) {
 		this.port = port;
+		this.pool = Executors.newFixedThreadPool(pool_size);
 	}
 
 	public void start() {

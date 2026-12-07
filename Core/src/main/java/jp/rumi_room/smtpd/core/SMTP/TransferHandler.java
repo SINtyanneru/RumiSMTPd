@@ -34,9 +34,11 @@ public class TransferHandler {
 	private List<String> relay_rcpt_list;
 	private String message_id;
 	private String authenticated_user;
+	private final boolean submission;
 
-	public TransferHandler(Socket socket) throws IOException {
+	public TransferHandler(Socket socket, boolean submission) throws IOException {
 		this.socket = socket;
+		this.submission = submission;
 		this.in = new BufferedReader(new InputStreamReader(socket.getInputStream(), "ISO-8859-1"));
 		this.out = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), "ISO-8859-1"));
 		this.rcpt_list = new ArrayList<String>();
@@ -156,6 +158,12 @@ public class TransferHandler {
 	}
 
 	private void handle_mail(String line) throws IOException {
+		//提出側は認証必須（配送受け取り側は認証なしでローカル配送を受ける）
+		if (submission && authenticated_user == null) {
+			send("530 5.7.0 Authentication required");
+			return;
+		}
+
 		String addr = parse_path(line, "FROM:");
 		if (addr == null) {
 			send("501 Syntax: MAIL FROM:<address>");

@@ -16,4 +16,7 @@ cp plugin/FS_VBOX/target/fs_vbox-*.jar build/plugin/FS_VBOX/
 #FSVBOXのユーザー一覧サンプル（既にある場合は上書きしない）
 cp -n plugin/FS_VBOX/user.csv build/plugin/FS_VBOX/ || true
 
+#設定ファイルサンプル（既にある場合は上書きしない）
+cp -n Config.ini.sample build/Config.ini || true
+
 echo "build/ に配置した"

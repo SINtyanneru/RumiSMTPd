@@ -1,0 +1,28 @@
+#RumiSMTPd 設定ファイル
+#Config.ini にコピーして使う
+
+[GENERAL]
+#HELO名・Authentication-Results等に使う自ホスト名。空ならホスト名の自動取得
+HOSTNAME=""
+
+#配送受け取り側SMTP（MXが受ける側）
+[SMTP_TRANSFER]
+ENABLE=true
+PORT=25
+POOL=10
+
+#提出側SMTP（認証必須。メールクライアントが送る側）
+[SMTP_DELIVER]
+ENABLE=true
+PORT=587
+POOL=10
+
+[IMAP]
+ENABLE=true
+PORT=143
+POOL=20
+
+[POP]
+ENABLE=true
+PORT=110
+POOL=10

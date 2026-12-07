@@ -58,7 +58,12 @@ public class Main {
 				return SendQueue.enqueue(from, rcpt_list, data);
 			}
 		});
-		CoreAPI.hostname = LocalHost.name();
+		//HELO名はConfig.iniのGENERAL.HOSTNAME（空ならホスト名の自動取得）
+		if (Config.General.Hostname.equals("")) {
+			CoreAPI.hostname = LocalHost.name();
+		} else {
+			CoreAPI.hostname = Config.General.Hostname;
+		}
 
 		logger.print(SeverityLevel.Ok, "APIを初期化しました");
 
@@ -71,11 +76,20 @@ public class Main {
 
 		logger.print(SeverityLevel.Ok, "ﾌﾟﾗｸﾞｲﾝを初期化しました");
 
-		SMTPServer.start();
+		if (Config.TransferSMTP.Enable) {
+			SMTPServer.start(Config.TransferSMTP.Port, Config.TransferSMTP.PoolSize, false);
+		}
+		if (Config.DeriverSMTP.Enable) {
+			SMTPServer.start(Config.DeriverSMTP.Port, Config.DeriverSMTP.PoolSize, true);
+		}
+		//配送ワーカーはキューとバウンス配送のため常時起動
 		DeliveryWorker.start();
-		//POP3/IMAPのポートは設定ファイルができるまでシステムプロパティで受ける
-		new Pop3Server(Integer.getInteger("rumismtpd.pop3.port", 110)).start();
-		new ImapServer(Integer.getInteger("rumismtpd.imap.port", 143)).start();
+		if (Config.POP.Enable) {
+			new Pop3Server(Config.POP.Port, Config.POP.PoolSize).start();
+		}
+		if (Config.IMAP.Enable) {
+			new ImapServer(Config.IMAP.Port, Config.IMAP.PoolSize).start();
+		}
 	}
 
 	/**

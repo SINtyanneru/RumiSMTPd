@@ -32,10 +32,11 @@ import jp.rumi_room.smtpd.api.Mailbox.MailboxProvider;
  */
 public class ImapServer {
 	private final int port;
-	private final ExecutorService pool = Executors.newFixedThreadPool(20);
+	private final ExecutorService pool;
 
-	public ImapServer(int port) {
+	public ImapServer(int port, int pool_size) {
 		this.port = port;
+		this.pool = Executors.newFixedThreadPool(pool_size);
 	}
 
 	public void start() {

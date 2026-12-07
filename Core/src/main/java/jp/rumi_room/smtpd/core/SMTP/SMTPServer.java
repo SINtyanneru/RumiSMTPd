@@ -8,25 +8,25 @@ import jp.rumi_room.smtpd.core.Main;
 import su.rumishistem.rumi_java_logger.SeverityLevel;
 
 public class SMTPServer {
-	private static ExecutorService transfer_pool;
-
-	public static void start() {
+	//submission=true は提出側（AUTH必須）
+	public static void start(int port, int pool_size, boolean submission) {
 		new Thread(new Runnable() {
 			@Override
 			public void run() {
-				start_transfer();
+				start_listener(port, pool_size, submission);
 			}
 		}).start();
 	}
 
-	private static void start_transfer() {
-		transfer_pool = Executors.newFixedThreadPool(10);
+	private static void start_listener(int port, int pool_size, boolean submission) {
+		ExecutorService pool = Executors.newFixedThreadPool(pool_size);
+		String label = submission ? "提出" : "配送";
 
 		ServerSocket server;
 		try {
-			server = new ServerSocket(25);
+			server = new ServerSocket(port);
 
-			Main.logger.print(SeverityLevel.Ok, "SMTPｻｰﾊﾞｰ 配送が起動しました。");
+			Main.logger.print(SeverityLevel.Ok, "SMTPｻｰﾊﾞｰ " + label + "が起動しました（ポート" + port + "）。");
 
 			Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
 				@Override
@@ -40,7 +40,7 @@ public class SMTPServer {
 			}));
 		} catch (IOException ex) {
 			ex.printStackTrace();
-			Main.logger.print(SeverityLevel.Error, "SMTPｻｰﾊﾞｰ 配送を起動できませんでした");
+			Main.logger.print(SeverityLevel.Error, "SMTPｻｰﾊﾞｰ " + label + "を起動できませんでした");
 			System.exit(1);
 			return;
 		}
@@ -48,11 +48,11 @@ public class SMTPServer {
 		while (true) {
 			try {
 				final Socket socket = server.accept();
-				transfer_pool.execute(new Runnable() {
+				pool.execute(new Runnable() {
 					@Override
 					public void run() {
 						try {
-							TransferHandler handler = new TransferHandler(socket);
+							TransferHandler handler = new TransferHandler(socket, submission);
 							handler.start();
 						} catch (Exception ex) {
 							try {
