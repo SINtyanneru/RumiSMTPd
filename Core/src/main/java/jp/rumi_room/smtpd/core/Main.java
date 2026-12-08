@@ -65,6 +65,9 @@ public class Main {
 			CoreAPI.hostname = Config.General.Hostname;
 		}
 
+		//起動時にEHLO名を残す（古いjarのまま起動していないかをjournalで確かめられるように）
+		logger.print(SeverityLevel.Ok, "EHLO名: " + CoreAPI.hostname);
+
 		CoreAPI.dkim_config_list = Config.Dkim.entry_list.stream()
 			.map(e -> new jp.rumi_room.smtpd.api.DkimConfig(e.domain(), e.selector(), e.key_path()))
 			.toList();
