@@ -5,10 +5,9 @@
 	<parent>
 		<groupId>jp.rumi_room.smtpd</groupId>
 		<artifactId>rumismtpd</artifactId>
-		<version>1.0-SNAPSHOT</version>
+		<version>1.0</version>
 	</parent>
 
 	<artifactId>api</artifactId>
-	<version>1.0</version>
 	<packaging>jar</packaging>
 </project>
