@@ -152,8 +152,9 @@ public class Main implements PluginEntryPoint{
 							break;
 						}
 						case TEMPFAIL: {
-							//例外を投げるとCoreが451（一時失敗）にする。送信側の再送で再判定される
-							throw new RuntimeException("DMARC temperror");
+							//451（一時失敗）で送信側の再送に委ねる。再送時に再判定される
+							e.tempfail("DMARC temperror, try again later");
+							break;
 						}
 						default: break;
 					}

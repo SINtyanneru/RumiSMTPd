@@ -374,6 +374,11 @@ public class TransferHandler {
 			send("550 5.7.1 " + data_end_event.deny_reason());
 			return true;
 		}
+		if (data_end_event.is_temp_failed()) {
+			reset_transaction();
+			send("451 4.7.0 " + data_end_event.tempfail_reason());
+			return true;
+		}
 		data = data_end_event.data();
 		String folder = data_end_event.folder();
 
@@ -562,6 +567,8 @@ public class TransferHandler {
 				ex.printStackTrace();
 				Main.logger.print(SeverityLevel.Error, "DATA終端イベントでエラー: " + plugin.id());
 			}
+			//拒否・一時失敗が決まったら残りのプラグインへは回さない
+			if (event.is_denied() || event.is_temp_failed()) break;
 		}
 	}
 

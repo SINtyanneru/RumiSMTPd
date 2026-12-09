@@ -81,7 +81,7 @@ public class DNS {
 	//テスト用ゾーン（-Drumismtpd.dns.zonefile=パス で有効化。1行1レコード: 名前 種別 値）
 	private static Map<String, Map<String, List<String>>> zone_cache;
 
-	private static Optional<String[]> get_record_from_zone(String domain, String type) {
+	private static Optional<String[]> zone_lookup(String domain, String type) {
 		if (zone_cache == null) {
 			zone_cache = new HashMap<String, Map<String, List<String>>>();
 			try {
@@ -107,9 +107,39 @@ public class DNS {
 		return Optional.of(value_list.toArray(new String[0]));
 	}
 
-	private static  Optional<String[]> get_record(String domain, String type) {
+	private static String strip_trailing_dot(String name) {
+		String trimmed = name.trim();
+		if (trimmed.endsWith(".")) trimmed = trimmed.substring(0, trimmed.length() - 1);
+		return trimmed;
+	}
+
+	//1種別だけを引く（種別を混ぜて引くとJNDIがエラーになることがあるため分ける）
+	private static Optional<String[]> query_once(DirContext ctx, String domain, String type) throws NamingException {
+		Attributes attrs = ctx.getAttributes("dns:///" + domain, new String[] { type });
+		Attribute attr = attrs.get(type);
+		if (attr == null || attr.size() == 0) return Optional.empty();
+		String[] found = new String[attr.size()];
+		for (int i = 0; i < attr.size(); i++) {
+			found[i] = attr.get(i).toString();
+		}
+		return Optional.of(found);
+	}
+
+	private static Optional<String[]> get_record(String domain, String type) {
 		last_error.set(false);
-		if (System.getProperty("rumismtpd.dns.zonefile") != null) return get_record_from_zone(domain, type);
+		if (System.getProperty("rumismtpd.dns.zonefile") != null) {
+			//SESのEasy DKIM等、CNAME委譲先に実レコードがある場合があるためCNAMEを追う
+			String current = domain;
+			for (int hop = 0; hop < 5; hop++) {
+				Optional<String[]> found = zone_lookup(current, type);
+				if (found.isPresent()) return found;
+				if (type.equalsIgnoreCase("CNAME")) return Optional.empty();
+				Optional<String[]> cname = zone_lookup(current, "CNAME");
+				if (cname.isEmpty()) return Optional.empty();
+				current = strip_trailing_dot(cname.get()[0]);
+			}
+			return Optional.empty();
+		}
 
 		Hashtable<String, String> env = new Hashtable<String, String>();
 		env.put("java.naming.factory.initial", "com.sun.jndi.dns.DnsContextFactory");
@@ -130,20 +160,12 @@ public class DNS {
 					//SESのEasy DKIM等、CNAME委譲先に実レコードがある場合があるためCNAMEを追う
 					String current = domain;
 					for (int hop = 0; hop < 5; hop++) {
-						Attributes attrs = ctx.getAttributes("dns:///" + current, new String[] { type, "CNAME" });
-						Attribute txt = attrs.get(type);
-						if (txt != null) {
-							String[] found = new String[txt.size()];
-							for (int i = 0; i < txt.size(); i++) {
-								String value = txt.get(i).toString();
-								found[i] = value;
-							}
-							return Optional.of(found);
-						}
-						Attribute cname = attrs.get("CNAME");
-						if (cname == null || cname.size() == 0) return Optional.empty();
-						current = cname.get(0).toString().trim();
-						if (current.endsWith(".")) current = current.substring(0, current.length() - 1);
+						Optional<String[]> found = query_once(ctx, current, type);
+						if (found.isPresent()) return found;
+						if (type.equalsIgnoreCase("CNAME")) return Optional.empty();
+						Optional<String[]> cname = query_once(ctx, current, "CNAME");
+						if (cname.isEmpty()) return Optional.empty();
+						current = strip_trailing_dot(cname.get()[0]);
 					}
 					return Optional.empty();
 				} finally {

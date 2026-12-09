@@ -6,6 +6,7 @@ import java.util.List;
 /**
  * DATAを受け取り終わったイベント（配送の直前）。
  * deny()を呼ぶと550で拒否され、メールは配送されない（DMARCのreject等に使う）。
+ * tempfail()を呼ぶと451で一時失敗になり、メールは配送されず送信側の再送に委ねられる（DNSエラー等、判定できなかった場合に使う）。
  * replace_data()で本文を差し替えられる（Authentication-Resultsの挿入等）。
  * set_folder()で配送先フォルダを指定できる（DMARCのquarantine等。既定はINBOX）。
  * session_idは接続ごとに一意で、on_mail_from等と突き合わせるためのもの。
@@ -19,6 +20,8 @@ public class SMTPDataEndEvent {
 	private byte[] data;
 	private boolean denied;
 	private String deny_reason;
+	private boolean temp_failed;
+	private String tempfail_reason;
 	private String folder;
 
 	public SMTPDataEndEvent(String session_id, String mail_from, List<String> rcpt_list, String remote_ip, byte[] data) {
@@ -89,6 +92,29 @@ public class SMTPDataEndEvent {
 
 	public String deny_reason() {
 		return deny_reason;
+	}
+
+	/**
+	 * このメールを一時失敗にする（451。配送されず、送信側が再送する）
+	 */
+	public void tempfail() {
+		tempfail("Temporary failure, try again later");
+	}
+
+	/**
+	 * 理由付きで一時失敗にする（理由は451の応答文になる）
+	 */
+	public void tempfail(String reason) {
+		temp_failed = true;
+		tempfail_reason = reason;
+	}
+
+	public boolean is_temp_failed() {
+		return temp_failed;
+	}
+
+	public String tempfail_reason() {
+		return tempfail_reason;
 	}
 
 	/**

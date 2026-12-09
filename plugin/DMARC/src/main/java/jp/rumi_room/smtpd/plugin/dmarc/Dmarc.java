@@ -13,7 +13,7 @@ public class Dmarc {
 
 	public record Record(String p, String sp, int pct, boolean aspf_strict, boolean adkim_strict, String rua) {}
 
-	public record Fetched(Record record, String policy_domain, boolean subdomain) {}
+	public record Fetched(Record record, String policy_domain, boolean subdomain, boolean dns_error) {}
 
 	public record Outcome(boolean record_found, boolean pass, Action action, String from_domain, String policy_domain, String detail) {}
 
@@ -91,15 +91,19 @@ public class Dmarc {
 	 * レコードが無い・無効・複数ならnull。
 	 */
 	public static Fetched fetch(String from_domain) {
+		//途中の取得でDNSエラーが起きたら、後の取得が成功してもtemperrorとして残す
+		boolean dns_error = false;
 		Record record = fetch_at(from_domain);
-		if (record != null) return new Fetched(record, from_domain, false);
+		if (DNS.last_lookup_error()) dns_error = true;
+		if (record != null) return new Fetched(record, from_domain, false, dns_error);
 
 		String org = OrgDomain.of(from_domain);
 		if (org.equalsIgnoreCase(from_domain) == false) {
 			record = fetch_at(org);
-			if (record != null) return new Fetched(record, org, true);
+			if (DNS.last_lookup_error()) dns_error = true;
+			if (record != null) return new Fetched(record, org, true, dns_error);
 		}
-		return null;
+		return new Fetched(null, null, false, dns_error);
 	}
 
 	private static Record fetch_at(String domain) {
@@ -178,8 +182,8 @@ public class Dmarc {
 		}
 
 		Fetched fetched = fetch(from_domain);
-		if (DNS.last_lookup_error()) temperror = true;
-		if (fetched == null) {
+		if (fetched.dns_error()) temperror = true;
+		if (fetched.record() == null) {
 			if (temperror && dkim_relaxed_pass == false) {
 				return new Outcome(false, false, Action.TEMPFAIL, from_domain, null, "temperror (no dmarc record)");
 			}
