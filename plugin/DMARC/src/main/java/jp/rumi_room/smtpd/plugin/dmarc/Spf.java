@@ -63,6 +63,7 @@ public class Spf {
 
 	private Result evaluate_inner(String domain, boolean top) {
 		DNS.SpfResult fetched = DNS.get_spf(domain);
+		if (fetched.temperror()) return Result.TEMPERROR;
 		if (fetched.permerror()) return Result.PERMERROR;
 		if (fetched.record() == null) {
 			//include/redirect先にSPFが無いのはpermerror
@@ -258,6 +259,7 @@ public class Spf {
 
 		Optional<String[]> addr_list = remote_is_v4 ? DNS.get_a(target) : DNS.get_aaaa(target);
 		if (addr_list.isEmpty() || addr_list.get().length == 0) {
+			if (DNS.last_lookup_error()) return Match.TEMPERROR;
 			return count_void() ? Match.NO_MATCH : Match.PERMERROR;
 		}
 		if (addr_list.get().length > 10) return Match.PERMERROR;
@@ -280,6 +282,7 @@ public class Spf {
 
 		Optional<String[]> mx_list = DNS.get_mx(target);
 		if (mx_list.isEmpty() || mx_list.get().length == 0) {
+			if (DNS.last_lookup_error()) return Match.TEMPERROR;
 			return count_void() ? Match.NO_MATCH : Match.PERMERROR;
 		}
 		if (mx_list.get().length > 10) return Match.PERMERROR;
@@ -294,6 +297,7 @@ public class Spf {
 
 			Optional<String[]> addr_list = remote_is_v4 ? DNS.get_a(host) : DNS.get_aaaa(host);
 			if (addr_list.isEmpty() || addr_list.get().length == 0) {
+				if (DNS.last_lookup_error()) return Match.TEMPERROR;
 				if (count_void() == false) return Match.PERMERROR;
 				continue;
 			}
@@ -332,6 +336,7 @@ public class Spf {
 
 		Optional<String[]> addr_list = DNS.get_a(target);
 		if (addr_list.isPresent() && addr_list.get().length > 0) return Match.MATCH;
+		if (DNS.last_lookup_error()) return Match.TEMPERROR;
 		return count_void() ? Match.NO_MATCH : Match.PERMERROR;
 	}
 
@@ -344,6 +349,7 @@ public class Spf {
 
 		Optional<String[]> ptr_list = DNS.get_ptr(reverse_name());
 		if (ptr_list.isEmpty() || ptr_list.get().length == 0) {
+			if (DNS.last_lookup_error()) return Match.TEMPERROR;
 			return count_void() ? Match.NO_MATCH : Match.PERMERROR;
 		}
 

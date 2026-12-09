@@ -148,6 +148,10 @@ public class Main implements PluginEntryPoint{
 							e.set_folder("Spam");
 							break;
 						}
+						case TEMPFAIL: {
+							//例外を投げるとCoreが451（一時失敗）にする。送信側の再送で再判定される
+							throw new RuntimeException("DMARC temperror");
+						}
 						default: break;
 					}
 				}
