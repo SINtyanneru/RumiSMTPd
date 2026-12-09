@@ -127,16 +127,25 @@ public class DNS {
 			try {
 				DirContext ctx = new InitialDirContext(env);
 				try {
-					Attributes attrs = ctx.getAttributes("dns:///" + domain, new String[] { type });
-					Attribute txt = attrs.get(type);
-					if (txt == null) return Optional.empty();
-
-					String[] found = new String[txt.size()];
-					for (int i = 0; i < txt.size(); i++) {
-						String value = txt.get(i).toString();
-						found[i] = value;
+					//SESのEasy DKIM等、CNAME委譲先に実レコードがある場合があるためCNAMEを追う
+					String current = domain;
+					for (int hop = 0; hop < 5; hop++) {
+						Attributes attrs = ctx.getAttributes("dns:///" + current, new String[] { type, "CNAME" });
+						Attribute txt = attrs.get(type);
+						if (txt != null) {
+							String[] found = new String[txt.size()];
+							for (int i = 0; i < txt.size(); i++) {
+								String value = txt.get(i).toString();
+								found[i] = value;
+							}
+							return Optional.of(found);
+						}
+						Attribute cname = attrs.get("CNAME");
+						if (cname == null || cname.size() == 0) return Optional.empty();
+						current = cname.get(0).toString().trim();
+						if (current.endsWith(".")) current = current.substring(0, current.length() - 1);
 					}
-					return Optional.of(found);
+					return Optional.empty();
 				} finally {
 					ctx.close();
 				}

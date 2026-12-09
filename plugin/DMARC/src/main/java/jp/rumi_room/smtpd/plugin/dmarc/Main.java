@@ -111,7 +111,7 @@ public class Main implements PluginEntryPoint{
 
 					Spf.Outcome outcome = new Spf(e.remote_ip, e.mail_from, e.helo_domain).evaluate(domain);
 					spf_by_session.put(e.session_id, outcome);
-					SMTPd.log_print_info(ID, "SPF " + outcome.result() + " domain=" + domain + " ip=" + e.remote_ip);
+					SMTPd.log_print_info(ID, "SPF " + outcome.result() + " domain=" + domain + " ip=" + e.remote_ip + (outcome.detail() != null ? " (" + outcome.detail() + ")" : ""));
 					//拒否の判断はDATA終端のDMARC段で行う（DKIM救済を効かせるため）
 				}
 
