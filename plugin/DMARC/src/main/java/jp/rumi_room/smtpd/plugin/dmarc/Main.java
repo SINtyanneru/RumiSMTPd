@@ -120,6 +120,9 @@ public class Main implements PluginEntryPoint{
 					String from_domain = Dmarc.extract_from_domain(e.header("From"));
 					Spf.Outcome spf = spf_by_session.get(e.session_id);
 					java.util.List<Dkim.VerifyResult> dkim_list = Dkim.verify(e.data());
+					for (Dkim.VerifyResult dkim : dkim_list) {
+						SMTPd.log_print_info(ID, "DKIM " + dkim.result() + " d=" + dkim.domain() + " s=" + dkim.selector() + " (" + dkim.detail() + ")");
+					}
 
 					if (from_domain == null) {
 						stamp(e, spf, dkim_list, "fail", null);
