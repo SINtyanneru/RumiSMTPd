@@ -109,7 +109,10 @@ public class Dkim {
 			if (verifier.verify(signature)) {
 				return new VerifyResult(Result.PASS, domain, selector, testing, "ok");
 			}
-			return fail(domain, selector, testing, "signature mismatch");
+			//診断用: 署名対象データをそのまま残す（後で再計算して切り分けるため）
+			String diag = "signature mismatch a=" + algo + " c=" + header_canon + "/" + body_canon + " h=" + h
+				+ " sigdata_b64=" + Base64.getEncoder().encodeToString(signed_data);
+			return fail(domain, selector, testing, diag);
 		} catch (Exception ex) {
 			return fail(domain, selector, testing, "verify error: " + ex.getClass().getSimpleName());
 		}
