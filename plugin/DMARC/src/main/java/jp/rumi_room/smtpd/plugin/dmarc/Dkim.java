@@ -111,6 +111,7 @@ public class Dkim {
 			}
 			//診断用: 署名対象データをそのまま残す（後で再計算して切り分けるため）
 			String diag = "signature mismatch a=" + algo + " c=" + header_canon + "/" + body_canon + " h=" + h
+				+ " b=" + strip_wsp(b)
 				+ " sigdata_b64=" + Base64.getEncoder().encodeToString(signed_data);
 			return fail(domain, selector, testing, diag);
 		} catch (Exception ex) {
