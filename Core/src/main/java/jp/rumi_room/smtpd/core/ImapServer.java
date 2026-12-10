@@ -248,7 +248,7 @@ public class ImapServer {
 				}
 				case "RENAME": {
 					List<Object> token_list = tokenize(args);
-					if (token_list.size() < 2 || mailbox.rename_folder((String) token_list.get(0), (String) token_list.get(1)) == false) {
+					if (token_list.size() < 2 || mailbox.rename_folder(decode_folder_name((String) token_list.get(0)), decode_folder_name((String) token_list.get(1))) == false) {
 						no(tag, "RENAME failed");
 					} else {
 						ok(tag, "RENAME completed");
@@ -305,7 +305,7 @@ public class ImapServer {
 
 		private boolean cmd_list(String tag, String args, boolean lsub) throws IOException {
 			List<Object> token_list = tokenize(args);
-			String pattern = token_list.size() >= 2 ? (String) token_list.get(1) : "*";
+			String pattern = token_list.size() >= 2 ? decode_folder_name((String) token_list.get(1)) : "*";
 			String kind = lsub ? "LSUB" : "LIST";
 			if (pattern.isEmpty()) {
 				send_line("* " + kind + " (\\Noselect) \".\" \"\"");
@@ -314,7 +314,7 @@ public class ImapServer {
 			}
 			for (String folder : mailbox.folder_list()) {
 				if (match_pattern(folder, pattern) == false) continue;
-				send_line("* " + kind + " (\\HasNoChildren) \".\" " + MailParse.nstring(folder));
+				send_line("* " + kind + " (\\HasNoChildren) \".\" " + MailParse.nstring(encode_folder_name(folder)));
 			}
 			ok(tag, kind + " completed");
 			return true;
@@ -349,11 +349,15 @@ public class ImapServer {
 			send_line("* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)");
 			send_line("* " + mail_list.size() + " EXISTS");
 			send_line("* 0 RECENT");
-			int unseen = 0;
-			for (MailSummary summary : mail_list) {
-				if (summary.flags().contains("\\Seen") == false) unseen++;
+			//UNSEENは件数ではなく最初の未読メールのシーケンス番号（RFC3501）
+			int first_unseen = -1;
+			for (int i = 0; i < mail_list.size(); i++) {
+				if (mail_list.get(i).flags().contains("\\Seen") == false) {
+					first_unseen = i + 1;
+					break;
+				}
 			}
-			send_line("* OK [UNSEEN " + unseen + "] messages unseen");
+			if (first_unseen > 0) send_line("* OK [UNSEEN " + first_unseen + "] first unseen");
 			send_line("* OK [UIDVALIDITY " + mailbox.uid_validity(actual) + "] UIDs valid");
 			send_line("* OK [UIDNEXT " + mailbox.uid_next(actual) + "] predicted next UID");
 			send_line("* OK [PERMANENTFLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft \\*)] flags permitted");
@@ -367,7 +371,7 @@ public class ImapServer {
 				no(tag, "STATUS requires mailbox and items");
 				return true;
 			}
-			String folder = resolve_folder((String) token_list.get(0));
+			String folder = resolve_folder(decode_folder_name((String) token_list.get(0)));
 			if (folder == null) {
 				no(tag, "mailbox does not exist");
 				return true;
@@ -379,7 +383,7 @@ public class ImapServer {
 				if (summary.flags().contains("\\Seen") == false) unseen++;
 			}
 			StringBuilder sb = new StringBuilder();
-			sb.append("* STATUS ").append(MailParse.nstring(folder)).append(" (");
+			sb.append("* STATUS ").append(MailParse.nstring(encode_folder_name(folder))).append(" (");
 			boolean first = true;
 			if (item_text.contains("MESSAGES")) { sb.append(first ? "" : " ").append("MESSAGES ").append(list.size()); first = false; }
 			if (item_text.contains("RECENT")) { sb.append(first ? "" : " ").append("RECENT 0"); first = false; }
@@ -398,7 +402,7 @@ public class ImapServer {
 				no(tag, "APPEND requires mailbox and message");
 				return true;
 			}
-			String folder = resolve_folder((String) token_list.get(0));
+			String folder = resolve_folder(decode_folder_name((String) token_list.get(0)));
 			if (folder == null) {
 				no(tag, "[TRYCREATE] mailbox does not exist");
 				return true;
@@ -836,7 +840,7 @@ public class ImapServer {
 				no(tag, "COPY requires set and mailbox");
 				return true;
 			}
-			String target = resolve_folder((String) token_list.get(1));
+			String target = resolve_folder(decode_folder_name((String) token_list.get(1)));
 			if (target == null) {
 				no(tag, "[TRYCREATE] target mailbox does not exist");
 				return true;
@@ -970,7 +974,70 @@ public class ImapServer {
 		private String folder_arg(String args) throws IOException {
 			List<Object> token_list = tokenize(args);
 			if (token_list.isEmpty()) return null;
-			return (String) token_list.get(0);
+			return decode_folder_name((String) token_list.get(0));
+		}
+
+		//フォルダ名は線上でmodified UTF-7（RFC3501）。内部では実名で持ち、入出力で変換する
+		private static String decode_folder_name(String name) {
+			if (name == null) return null;
+			StringBuilder sb = new StringBuilder();
+			int i = 0;
+			while (i < name.length()) {
+				char c = name.charAt(i);
+				if (c != '&') {
+					sb.append(c);
+					i++;
+					continue;
+				}
+				int end = name.indexOf('-', i + 1);
+				if (end < 0) {
+					sb.append(name.substring(i));
+					break;
+				}
+				String shift = name.substring(i + 1, end);
+				if (shift.isEmpty()) {
+					sb.append('&');
+				} else {
+					String base64 = shift.replace(',', '/');
+					while (base64.length() % 4 != 0) base64 += "=";
+					try {
+						byte[] bytes = Base64.getDecoder().decode(base64);
+						sb.append(new String(bytes, StandardCharsets.UTF_16BE));
+					} catch (IllegalArgumentException ex) {
+						//壊れたシフトはそのまま残す
+						sb.append(name, i, end + 1);
+					}
+				}
+				i = end + 1;
+			}
+			return sb.toString();
+		}
+
+		private static String encode_folder_name(String name) {
+			StringBuilder sb = new StringBuilder();
+			StringBuilder shift = new StringBuilder();
+			for (int i = 0; i < name.length(); i++) {
+				char c = name.charAt(i);
+				if (c >= 0x20 && c <= 0x7e && c != '&') {
+					flush_shift(sb, shift);
+					sb.append(c);
+				} else if (c == '&') {
+					flush_shift(sb, shift);
+					sb.append("&-");
+				} else {
+					shift.append(c);
+				}
+			}
+			flush_shift(sb, shift);
+			return sb.toString();
+		}
+
+		private static void flush_shift(StringBuilder sb, StringBuilder shift) {
+			if (shift.length() == 0) return;
+			byte[] bytes = shift.toString().getBytes(StandardCharsets.UTF_16BE);
+			String base64 = Base64.getEncoder().encodeToString(bytes).replace('/', ',').replace("=", "");
+			sb.append('&').append(base64).append('-');
+			shift.setLength(0);
 		}
 
 		private List<Integer> parse_set(String set_text, boolean uid_mode) {
