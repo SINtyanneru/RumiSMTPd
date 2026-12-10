@@ -109,16 +109,7 @@ public class Dkim {
 			if (verifier.verify(signature)) {
 				return new VerifyResult(Result.PASS, domain, selector, testing, "ok");
 			}
-			//診断用: 署名対象データと生ヘッダーをそのまま残す（後で再計算して切り分けるため）
-			StringBuilder raw_headers = new StringBuilder();
-			for (Header header : header_list) {
-				raw_headers.append(header.name()).append(":").append(header.raw()).append("\r\n");
-			}
-			String diag = "signature mismatch a=" + algo + " c=" + header_canon + "/" + body_canon + " h=" + h
-				+ " b=" + strip_wsp(b)
-				+ " sigdata_b64=" + Base64.getEncoder().encodeToString(signed_data)
-				+ " headers_b64=" + Base64.getEncoder().encodeToString(raw_headers.toString().getBytes(StandardCharsets.ISO_8859_1));
-			return fail(domain, selector, testing, diag);
+			return fail(domain, selector, testing, "signature mismatch");
 		} catch (Exception ex) {
 			return fail(domain, selector, testing, "verify error: " + ex.getClass().getSimpleName());
 		}
