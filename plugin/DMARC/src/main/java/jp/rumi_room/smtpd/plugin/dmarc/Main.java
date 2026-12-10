@@ -111,7 +111,7 @@ public class Main implements PluginEntryPoint{
 
 					Spf.Outcome outcome = new Spf(e.remote_ip, e.mail_from, e.helo_domain).evaluate(domain);
 					spf_by_session.put(e.session_id, outcome);
-					SMTPd.log_print_info(ID, "SPF " + outcome.result() + " domain=" + domain + " ip=" + e.remote_ip);
+					SMTPd.log_print_info(ID, "SPF " + outcome.result() + " domain=" + domain + " ip=" + e.remote_ip + (outcome.detail() != null ? " (" + outcome.detail() + ")" : ""));
 					//拒否の判断はDATA終端のDMARC段で行う（DKIM救済を効かせるため）
 				}
 
@@ -120,6 +120,9 @@ public class Main implements PluginEntryPoint{
 					String from_domain = Dmarc.extract_from_domain(e.header("From"));
 					Spf.Outcome spf = spf_by_session.get(e.session_id);
 					java.util.List<Dkim.VerifyResult> dkim_list = Dkim.verify(e.data());
+					for (Dkim.VerifyResult dkim : dkim_list) {
+						SMTPd.log_print_info(ID, "DKIM " + dkim.result() + " d=" + dkim.domain() + " s=" + dkim.selector() + " (" + dkim.detail() + ")");
+					}
 
 					if (from_domain == null) {
 						stamp(e, spf, dkim_list, "fail", null);
@@ -146,6 +149,11 @@ public class Main implements PluginEntryPoint{
 						}
 						case QUARANTINE: {
 							e.set_folder("Spam");
+							break;
+						}
+						case TEMPFAIL: {
+							//451（一時失敗）で送信側の再送に委ねる。再送時に再判定される
+							e.tempfail("DMARC temperror, try again later");
 							break;
 						}
 						default: break;

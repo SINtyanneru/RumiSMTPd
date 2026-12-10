@@ -15,7 +15,7 @@ import java.util.List;
  */
 public class Dkim {
 	public enum Result {
-		PASS, FAIL, NONE
+		PASS, FAIL, NONE, TEMPERROR
 	}
 
 	public record VerifyResult(Result result, String domain, String selector, boolean testing, String detail) {}
@@ -77,7 +77,10 @@ public class Dkim {
 
 		//公開鍵の取得
 		PublicKey key = fetch_key(selector, domain, algo);
-		if (key == null) return fail(domain, selector, false, "key not found or revoked");
+		if (key == null) {
+			if (DNS.last_lookup_error()) return new VerifyResult(Result.TEMPERROR, domain, selector, false, "key fetch error");
+			return fail(domain, selector, false, "key not found or revoked");
+		}
 		boolean testing = is_testing_key(selector, domain);
 
 		//本文ハッシュ
