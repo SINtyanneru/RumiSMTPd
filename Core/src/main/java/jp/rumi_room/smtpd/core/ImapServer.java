@@ -84,6 +84,7 @@ public class ImapServer {
 		private String selected_folder;
 		private boolean read_only;
 		private List<MailSummary> mail_list = new ArrayList<MailSummary>();
+		private boolean search_utf8;
 
 		ImapSession(Socket sock, TlsUtil.Mode tls_mode, javax.net.ssl.SSLContext ssl_context) {
 			this.sock = sock;
@@ -100,7 +101,18 @@ public class ImapServer {
 				send_line("* OK RumiSMTPd IMAP ready");
 				String line;
 				while ((line = read_line()) != null) {
-					if (handle(line) == false) break;
+					boolean keep;
+					try {
+						keep = handle(line);
+					} catch (RuntimeException ex) {
+						//想定外の入力でセッションごと落とさず、そのコマンドだけBADにする
+						String bad_tag = "*";
+						int bad_space = line.indexOf(' ');
+						if (bad_space > 0) bad_tag = line.substring(0, bad_space);
+						send_line(bad_tag + " BAD internal error");
+						keep = true;
+					}
+					if (keep == false) break;
 				}
 			} catch (IOException ex) {
 				//切断は正常終了として扱う
@@ -114,7 +126,7 @@ public class ImapServer {
 		}
 
 		private String capability_text() {
-			String text = "IMAP4rev1 UIDPLUS MOVE IDLE NAMESPACE";
+			String text = "IMAP4rev1 UIDPLUS MOVE IDLE NAMESPACE CHILDREN";
 			if (tls_mode == TlsUtil.Mode.STARTTLS && tls_active == false) {
 				text += " STARTTLS LOGINDISABLED";
 			} else {
@@ -161,7 +173,12 @@ public class ImapServer {
 					return true;
 				}
 				case "NOOP": {
-					if (selected_folder != null) refresh();
+					if (selected_folder != null) {
+						int old_count = mail_list.size();
+						refresh();
+						//件数が変わったら未通知応答で知らせる（NOOPで新着に気づけるように）
+						if (mail_list.size() != old_count) send_line("* " + mail_list.size() + " EXISTS");
+					}
 					ok(tag, "NOOP completed");
 					return true;
 				}
@@ -180,7 +197,7 @@ public class ImapServer {
 						no(tag, "LOGIN requires user and password");
 						return true;
 					}
-					login(tag, (String) token_list.get(0), (String) token_list.get(1));
+					login(tag, token_string(token_list.get(0)), token_string(token_list.get(1)));
 					return true;
 				}
 				case "AUTHENTICATE": {
@@ -188,12 +205,26 @@ public class ImapServer {
 						no(tag, "[PRIVACYREQUIRED] TLS required");
 						return true;
 					}
-					if (args.trim().equalsIgnoreCase("PLAIN") == false) {
+					String auth_args = args.trim();
+					String mechanism = auth_args;
+					String initial = null;
+					int auth_space = auth_args.indexOf(' ');
+					if (auth_space >= 0) {
+						mechanism = auth_args.substring(0, auth_space);
+						initial = auth_args.substring(auth_space + 1).trim();
+					}
+					if (mechanism.equalsIgnoreCase("PLAIN") == false) {
 						no(tag, "unsupported authentication mechanism");
 						return true;
 					}
-					send_line("+ ");
-					String encoded = read_line();
+					String encoded;
+					if (initial != null && initial.equals("=") == false) {
+						//初期応答付き（SASL-IR形式）でも受け付ける
+						encoded = initial;
+					} else {
+						send_line("+ ");
+						encoded = read_line();
+					}
 					if (encoded == null || encoded.equals("*")) {
 						bad(tag, "AUTHENTICATE aborted");
 						return true;
@@ -239,18 +270,37 @@ public class ImapServer {
 				}
 				case "DELETE": {
 					String folder = folder_arg(args);
+					if (folder != null && folder.equalsIgnoreCase("INBOX")) {
+						no(tag, "INBOX cannot be deleted");
+						return true;
+					}
 					if (folder == null || mailbox.delete_folder(folder) == false) {
 						no(tag, "DELETE failed");
 					} else {
+						if (selected_folder != null && (selected_folder.equalsIgnoreCase(folder) || selected_folder.toLowerCase().startsWith(folder.toLowerCase() + "."))) {
+							selected_folder = null;
+							mail_list = new ArrayList<MailSummary>();
+						}
 						ok(tag, "DELETE completed");
 					}
 					return true;
 				}
 				case "RENAME": {
 					List<Object> token_list = tokenize(args);
-					if (token_list.size() < 2 || mailbox.rename_folder(decode_folder_name((String) token_list.get(0)), decode_folder_name((String) token_list.get(1))) == false) {
+					if (token_list.size() < 2) {
+						no(tag, "RENAME failed");
+						return true;
+					}
+					String old_name = decode_folder_name(token_string(token_list.get(0)));
+					String new_name = decode_folder_name(token_string(token_list.get(1)));
+					if (mailbox.rename_folder(old_name, new_name) == false) {
 						no(tag, "RENAME failed");
 					} else {
+						if (selected_folder != null && selected_folder.equalsIgnoreCase(old_name)) {
+							selected_folder = new_name;
+						} else if (selected_folder != null && selected_folder.toLowerCase().startsWith(old_name.toLowerCase() + ".")) {
+							selected_folder = new_name + selected_folder.substring(old_name.length());
+						}
 						ok(tag, "RENAME completed");
 					}
 					return true;
@@ -271,8 +321,11 @@ public class ImapServer {
 						no(tag, "EXPUNGE not allowed");
 						return true;
 					}
-					expunge(true);
-					ok(tag, "EXPUNGE completed");
+					if (expunge(true)) {
+						ok(tag, "EXPUNGE completed");
+					} else {
+						no(tag, "EXPUNGE failed");
+					}
 					return true;
 				}
 				case "FETCH": return cmd_fetch(tag, args, false);
@@ -300,36 +353,77 @@ public class ImapServer {
 				no(tag, "mailbox unavailable");
 				return;
 			}
+			//再ログイン時も前の選択状態を持ち越さない
+			selected_folder = null;
+			read_only = false;
+			mail_list = new ArrayList<MailSummary>();
 			ok(tag, "LOGIN completed");
 		}
 
 		private boolean cmd_list(String tag, String args, boolean lsub) throws IOException {
 			List<Object> token_list = tokenize(args);
-			String pattern = token_list.size() >= 2 ? decode_folder_name((String) token_list.get(1)) : "*";
+			String reference = "";
+			String pattern = "*";
+			if (token_list.size() >= 1) reference = decode_folder_name(token_string(token_list.get(0)));
+			if (token_list.size() >= 2) pattern = decode_folder_name(token_string(token_list.get(1)));
 			String kind = lsub ? "LSUB" : "LIST";
 			if (pattern.isEmpty()) {
 				send_line("* " + kind + " (\\Noselect) \".\" \"\"");
 				ok(tag, kind + " completed");
 				return true;
 			}
-			for (String folder : mailbox.folder_list()) {
-				if (match_pattern(folder, pattern) == false) continue;
-				send_line("* " + kind + " (\\HasNoChildren) \".\" " + MailParse.nstring(encode_folder_name(folder)));
+			//参照名とパターンをつないで実効パターンにする（RFC3501のLIST参照名規則）
+			String effective = pattern;
+			if (reference.isEmpty() == false) {
+				if (pattern.startsWith(".") || reference.endsWith(".")) effective = reference + pattern;
+				else effective = reference + "." + pattern;
+			}
+			List<String> folder_list = mailbox.folder_list();
+			//候補は実フォルダとその祖先。祖先が実フォルダでなければ\Noselectで返す
+			Set<String> name_set = new LinkedHashSet<String>();
+			for (String folder : folder_list) {
+				name_set.add(folder);
+				int dot = folder.indexOf('.');
+				while (dot > 0) {
+					name_set.add(folder.substring(0, dot));
+					dot = folder.indexOf('.', dot + 1);
+				}
+			}
+			for (String name : name_set) {
+				if (match_pattern(name, effective) == false) continue;
+				boolean real = folder_list.contains(name);
+				boolean has_children = false;
+				for (String folder : folder_list) {
+					if (folder.startsWith(name + ".")) {
+						has_children = true;
+						break;
+					}
+				}
+				String flag_text;
+				if (real == false) flag_text = "\\Noselect \\HasChildren";
+				else if (has_children) flag_text = "\\HasChildren";
+				else flag_text = "\\HasNoChildren";
+				send_line("* " + kind + " (" + flag_text + ") \".\" " + MailParse.nstring(encode_folder_name(name)));
 			}
 			ok(tag, kind + " completed");
 			return true;
 		}
 
 		private boolean match_pattern(String folder, String pattern) {
+			//INBOX部分だけは大文字小文字を区別しない
+			String folder_cmp = folder;
+			String pattern_cmp = pattern;
+			if (folder.length() >= 5 && folder.substring(0, 5).equalsIgnoreCase("INBOX")) folder_cmp = "INBOX" + folder.substring(5);
+			if (pattern.length() >= 5 && pattern.substring(0, 5).equalsIgnoreCase("INBOX")) pattern_cmp = "INBOX" + pattern.substring(5);
 			String regex = "^";
-			for (int i = 0; i < pattern.length(); i++) {
-				char c = pattern.charAt(i);
+			for (int i = 0; i < pattern_cmp.length(); i++) {
+				char c = pattern_cmp.charAt(i);
 				if (c == '*') regex += ".*";
 				else if (c == '%') regex += "[^.]*";
 				else regex += java.util.regex.Pattern.quote(String.valueOf(c));
 			}
 			regex += "$";
-			return folder.matches(regex) || (pattern.equalsIgnoreCase("INBOX") && folder.equalsIgnoreCase("INBOX"));
+			return folder_cmp.matches(regex);
 		}
 
 		private boolean cmd_select(String tag, String args, boolean examine) throws IOException {
@@ -346,7 +440,16 @@ public class ImapServer {
 			selected_folder = actual;
 			read_only = examine;
 			refresh();
-			send_line("* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)");
+			//使用中のキーワードフラグ（Thunderbirdのタグ等）もFLAGSに含める
+			Set<String> keyword_set = new LinkedHashSet<String>();
+			for (MailSummary summary : mail_list) {
+				for (String flag : summary.flags()) {
+					if (flag.startsWith("\\") == false) keyword_set.add(flag);
+				}
+			}
+			String flag_text = "\\Answered \\Flagged \\Deleted \\Seen \\Draft";
+			for (String keyword : keyword_set) flag_text += " " + keyword;
+			send_line("* FLAGS (" + flag_text + ")");
 			send_line("* " + mail_list.size() + " EXISTS");
 			send_line("* 0 RECENT");
 			//UNSEENは件数ではなく最初の未読メールのシーケンス番号（RFC3501）
@@ -371,12 +474,24 @@ public class ImapServer {
 				no(tag, "STATUS requires mailbox and items");
 				return true;
 			}
-			String folder = resolve_folder(decode_folder_name((String) token_list.get(0)));
+			String folder = resolve_folder(decode_folder_name(token_string(token_list.get(0))));
 			if (folder == null) {
 				no(tag, "mailbox does not exist");
 				return true;
 			}
-			String item_text = args.toUpperCase();
+			//要求項目は第2引数のリストから取る（フォルダ名の文字列に引っ張られないように）
+			Set<String> item_set = new HashSet<String>();
+			if (token_list.get(1) instanceof List) {
+				for (Object item : (List<?>) token_list.get(1)) item_set.add(token_string(item).toUpperCase());
+			}
+			if (item_set.isEmpty()) {
+				String item_text = args.toUpperCase();
+				if (item_text.contains("MESSAGES")) item_set.add("MESSAGES");
+				if (item_text.contains("RECENT")) item_set.add("RECENT");
+				if (item_text.contains("UNSEEN")) item_set.add("UNSEEN");
+				if (item_text.contains("UIDNEXT")) item_set.add("UIDNEXT");
+				if (item_text.contains("UIDVALIDITY")) item_set.add("UIDVALIDITY");
+			}
 			List<MailSummary> list = mailbox.mail_list(folder);
 			int unseen = 0;
 			for (MailSummary summary : list) {
@@ -385,11 +500,11 @@ public class ImapServer {
 			StringBuilder sb = new StringBuilder();
 			sb.append("* STATUS ").append(MailParse.nstring(encode_folder_name(folder))).append(" (");
 			boolean first = true;
-			if (item_text.contains("MESSAGES")) { sb.append(first ? "" : " ").append("MESSAGES ").append(list.size()); first = false; }
-			if (item_text.contains("RECENT")) { sb.append(first ? "" : " ").append("RECENT 0"); first = false; }
-			if (item_text.contains("UNSEEN")) { sb.append(first ? "" : " ").append("UNSEEN ").append(unseen); first = false; }
-			if (item_text.contains("UIDNEXT")) { sb.append(first ? "" : " ").append("UIDNEXT ").append(mailbox.uid_next(folder)); first = false; }
-			if (item_text.contains("UIDVALIDITY")) { sb.append(first ? "" : " ").append("UIDVALIDITY ").append(mailbox.uid_validity(folder)); first = false; }
+			if (item_set.contains("MESSAGES")) { sb.append(first ? "" : " ").append("MESSAGES ").append(list.size()); first = false; }
+			if (item_set.contains("RECENT")) { sb.append(first ? "" : " ").append("RECENT 0"); first = false; }
+			if (item_set.contains("UNSEEN")) { sb.append(first ? "" : " ").append("UNSEEN ").append(unseen); first = false; }
+			if (item_set.contains("UIDNEXT")) { sb.append(first ? "" : " ").append("UIDNEXT ").append(mailbox.uid_next(folder)); first = false; }
+			if (item_set.contains("UIDVALIDITY")) { sb.append(first ? "" : " ").append("UIDVALIDITY ").append(mailbox.uid_validity(folder)); first = false; }
 			sb.append(")");
 			send_line(sb.toString());
 			ok(tag, "STATUS completed");
@@ -402,7 +517,7 @@ public class ImapServer {
 				no(tag, "APPEND requires mailbox and message");
 				return true;
 			}
-			String folder = resolve_folder(decode_folder_name((String) token_list.get(0)));
+			String folder = resolve_folder(decode_folder_name(token_string(token_list.get(0))));
 			if (folder == null) {
 				no(tag, "[TRYCREATE] mailbox does not exist");
 				return true;
@@ -414,7 +529,10 @@ public class ImapServer {
 				if (token instanceof byte[]) {
 					data = (byte[]) token;
 				} else if (token instanceof List) {
-					for (Object flag : (List<?>) token) flags.add(String.valueOf(flag));
+					for (Object flag : (List<?>) token) {
+						String normalized = normalize_flag(token_string(flag));
+						if (normalized.equals("\\Recent") == false) flags.add(normalized);
+					}
 				}
 			}
 			if (data == null) {
@@ -430,8 +548,16 @@ public class ImapServer {
 			for (MailSummary summary : mailbox.mail_list(folder)) {
 				if (summary.id().equals(mail_id)) uid = summary.uid();
 			}
-			send_line(tag + " OK [APPENDUID " + mailbox.uid_validity(folder) + " " + uid + "] APPEND completed");
-			if (folder.equals(selected_folder)) refresh();
+			//選択中のフォルダへのAPPENDは、タグ付き応答の前にEXISTSで知らせる
+			if (folder.equals(selected_folder)) {
+				refresh();
+				send_line("* " + mail_list.size() + " EXISTS");
+			}
+			if (uid > 0) {
+				send_line(tag + " OK [APPENDUID " + mailbox.uid_validity(folder) + " " + uid + "] APPEND completed");
+			} else {
+				ok(tag, "APPEND completed");
+			}
 			return true;
 		}
 
@@ -466,11 +592,13 @@ public class ImapServer {
 			boolean want_internal = upper.contains("INTERNALDATE") || upper.contains("ALL") || upper.contains("FULL") || upper.contains("FAST");
 			boolean want_size = upper.contains("RFC822.SIZE") || upper.contains("ALL") || upper.contains("FULL") || upper.contains("FAST");
 			boolean want_envelope = upper.contains("ENVELOPE") || upper.contains("ALL") || upper.contains("FULL");
-			boolean want_bodystructure = upper.contains("BODYSTRUCTURE") || upper.contains("FULL");
+			boolean want_bodystructure = upper.contains("BODYSTRUCTURE");
 			boolean want_body = false;
 			for (String token : upper.replaceAll("[()]", " ").split("\\s+")) {
 				if (token.equals("BODY")) want_body = true;
 			}
+			//FULLマクロはBODYSTRUCTUREではなくBODYを含む
+			if (upper.contains("FULL")) want_body = true;
 			boolean want_uid = uid_mode || upper.contains("UID");
 
 			if (want_flags) item_list.add("FLAGS (" + String.join(" ", summary.flags()) + ")");
@@ -644,10 +772,18 @@ public class ImapServer {
 			String upper = rest.toUpperCase();
 			boolean silent = upper.contains(".SILENT");
 			int paren = rest.indexOf('(');
-			String flag_text = paren >= 0 ? rest.substring(paren + 1, rest.lastIndexOf(')')) : "";
+			int close_paren = rest.lastIndexOf(')');
+			if (paren < 0 || close_paren <= paren) {
+				no(tag, "STORE requires flag list");
+				return true;
+			}
+			String flag_text = rest.substring(paren + 1, close_paren);
 			List<String> flag_list = new ArrayList<String>();
 			for (String flag : flag_text.trim().split("\\s+")) {
-				if (flag.isEmpty() == false) flag_list.add(normalize_flag(flag));
+				if (flag.isEmpty()) continue;
+				String normalized = normalize_flag(flag);
+				//\Recentはセッション内だけのフラグなので保存しない
+				if (normalized.equals("\\Recent") == false) flag_list.add(normalized);
 			}
 
 			for (int index : parse_set(set_text, uid_mode)) {
@@ -657,7 +793,10 @@ public class ImapServer {
 				else if (upper.startsWith("-FLAGS")) flags.removeAll(flag_list);
 				else flags = new LinkedHashSet<String>(flag_list);
 				List<String> new_flags = new ArrayList<String>(flags);
-				mailbox.set_flags(selected_folder, summary.id(), new_flags);
+				if (mailbox.set_flags(selected_folder, summary.id(), new_flags) == false) {
+					no(tag, "STORE failed");
+					return true;
+				}
 				mail_list.set(index, new MailSummary(summary.id(), summary.size(), summary.date(), summary.uid(), new_flags));
 				if (silent == false) {
 					StringBuilder sb = new StringBuilder();
@@ -689,9 +828,10 @@ public class ImapServer {
 			}
 			refresh();
 			List<Object> token_list = tokenize(args);
-			//CHARSET指定は受け付けて読み飛ばす（検索はバイト列の部分一致で行う）
-			if (token_list.size() >= 2 && token_list.get(0) instanceof String
-				&& ((String)token_list.get(0)).equalsIgnoreCase("CHARSET")) {
+			//CHARSET指定を受け付ける（UTF-8なら検索文字列をUTF-8として解釈する）
+			search_utf8 = false;
+			if (token_list.size() >= 2 && token_string(token_list.get(0)).equalsIgnoreCase("CHARSET")) {
+				search_utf8 = token_string(token_list.get(1)).equalsIgnoreCase("UTF-8");
 				token_list = token_list.subList(2, token_list.size());
 			}
 			List<String> result_list = new ArrayList<String>();
@@ -736,8 +876,23 @@ public class ImapServer {
 				case "UNANSWERED": return summary.flags().contains("\\Answered") == false;
 				case "DRAFT": return summary.flags().contains("\\Draft");
 				case "UNDRAFT": return summary.flags().contains("\\Draft") == false;
-				case "NEW": return summary.flags().contains("\\Seen") == false;
+				case "RECENT": return false;
+				case "NEW": return false;
 				case "OLD": return true;
+				case "KEYWORD": {
+					String value = search_value(cursor);
+					for (String flag : summary.flags()) {
+						if (flag.equalsIgnoreCase(value)) return true;
+					}
+					return false;
+				}
+				case "UNKEYWORD": {
+					String value = search_value(cursor);
+					for (String flag : summary.flags()) {
+						if (flag.equalsIgnoreCase(value)) return false;
+					}
+					return true;
+				}
 				case "NOT": return match_search_term(cursor, index) == false;
 				case "OR": {
 					boolean a = match_search_term(cursor, index);
@@ -745,26 +900,26 @@ public class ImapServer {
 					return a || b;
 				}
 				case "FROM": case "TO": case "CC": case "BCC": case "SUBJECT": {
-					String value = String.valueOf(cursor.next());
+					String value = search_value(cursor);
 					Map<String, List<String>> map = MailParse.headers(read_mail(summary));
 					String header = MailParse.header(map, key.toLowerCase());
-					return header != null && header.toLowerCase().contains(value.toLowerCase());
+					return header_contains(header, value);
 				}
 				case "HEADER": {
-					String name = String.valueOf(cursor.next());
-					String value = String.valueOf(cursor.next());
+					String name = search_value(cursor);
+					String value = search_value(cursor);
 					Map<String, List<String>> map = MailParse.headers(read_mail(summary));
 					String header = MailParse.header(map, name);
 					if (value.isEmpty()) return header != null;
-					return header != null && header.toLowerCase().contains(value.toLowerCase());
+					return header_contains(header, value);
 				}
 				case "TEXT": case "BODY": {
-					String value = String.valueOf(cursor.next());
+					String value = search_value(cursor);
 					String text = new String(read_mail(summary), StandardCharsets.ISO_8859_1);
 					return text.toLowerCase().contains(value.toLowerCase());
 				}
 				case "SINCE": case "BEFORE": case "ON": {
-					String value = String.valueOf(cursor.next());
+					String value = search_value(cursor);
 					long target = parse_search_date(value);
 					if (target < 0) return false;
 					long day_start = start_of_day(summary.date());
@@ -772,16 +927,36 @@ public class ImapServer {
 					if (key.equals("BEFORE")) return day_start < target;
 					return day_start == target;
 				}
+				case "SENTSINCE": case "SENTBEFORE": case "SENTON": {
+					String value = search_value(cursor);
+					long target = parse_search_date(value);
+					if (target < 0) return false;
+					Map<String, List<String>> map = MailParse.headers(read_mail(summary));
+					long sent = parse_mail_date(MailParse.header(map, "date"));
+					if (sent < 0) return false;
+					long day_start = start_of_day(sent);
+					if (key.equals("SENTSINCE")) return day_start >= target;
+					if (key.equals("SENTBEFORE")) return day_start < target;
+					return day_start == target;
+				}
 				case "LARGER": {
-					long size = Long.parseLong(String.valueOf(cursor.next()));
-					return summary.size() > size;
+					try {
+						long size = Long.parseLong(search_value(cursor));
+						return summary.size() > size;
+					} catch (NumberFormatException ex) {
+						return false;
+					}
 				}
 				case "SMALLER": {
-					long size = Long.parseLong(String.valueOf(cursor.next()));
-					return summary.size() < size;
+					try {
+						long size = Long.parseLong(search_value(cursor));
+						return summary.size() < size;
+					} catch (NumberFormatException ex) {
+						return false;
+					}
 				}
 				case "UID": {
-					String set = String.valueOf(cursor.next());
+					String set = search_value(cursor);
 					return parse_set(set, true).contains(index);
 				}
 				default: {
@@ -790,6 +965,47 @@ public class ImapServer {
 					return false;
 				}
 			}
+		}
+
+		private String search_value(SearchCursor cursor) {
+			String value = token_string(cursor.next());
+			if (search_utf8) {
+				//リテラル・引用文字列のバイト列（ISO-8859-1保持）をUTF-8として読み直す
+				value = new String(value.getBytes(StandardCharsets.ISO_8859_1), StandardCharsets.UTF_8);
+			}
+			return value;
+		}
+
+		private boolean header_contains(String header, String value) {
+			if (header == null) return false;
+			if (header.toLowerCase().contains(value.toLowerCase())) return true;
+			//encoded-wordで書かれたヘッダーは復号してから比べる
+			String decoded = MailParse.decode_encoded_word(header);
+			return decoded.toLowerCase().contains(value.toLowerCase());
+		}
+
+		private long parse_mail_date(String value) {
+			if (value == null) return -1;
+			//コメント（括弧）を落とす
+			String text = value.replaceAll("\\([^)]*\\)", " ").trim().replaceAll("\\s+", " ");
+			String[] pattern_list = {
+				"EEE, dd MMM yyyy HH:mm:ss Z",
+				"dd MMM yyyy HH:mm:ss Z",
+				"EEE, dd MMM yyyy HH:mm Z",
+				"dd MMM yyyy HH:mm Z",
+				"EEE, dd MMM yy HH:mm:ss Z",
+				"dd MMM yy HH:mm:ss Z"
+			};
+			for (String pattern : pattern_list) {
+				try {
+					//曜日が実際の暦とずれているDateヘッダーもあるので、厳密にはしない
+					SimpleDateFormat format = new SimpleDateFormat(pattern, Locale.ENGLISH);
+					return format.parse(text).getTime();
+				} catch (Exception ex) {
+					//次の形式で試す
+				}
+			}
+			return -1;
 		}
 
 		private long parse_search_date(String value) {
@@ -840,12 +1056,16 @@ public class ImapServer {
 				no(tag, "COPY requires set and mailbox");
 				return true;
 			}
-			String target = resolve_folder(decode_folder_name((String) token_list.get(1)));
+			String target = resolve_folder(decode_folder_name(token_string(token_list.get(1))));
 			if (target == null) {
 				no(tag, "[TRYCREATE] target mailbox does not exist");
 				return true;
 			}
-			List<Integer> index_list = parse_set((String) token_list.get(0), uid_mode);
+			List<Integer> index_list = parse_set(token_string(token_list.get(0)), uid_mode);
+			if (index_list.isEmpty()) {
+				no(tag, "no messages in set");
+				return true;
+			}
 			List<String> source_uid_list = new ArrayList<String>();
 			List<String> target_uid_list = new ArrayList<String>();
 			for (int index : index_list) {
@@ -870,9 +1090,16 @@ public class ImapServer {
 					mailbox.set_flags(selected_folder, summary.id(), flags);
 					mail_list.set(index, new MailSummary(summary.id(), summary.size(), summary.date(), summary.uid(), flags));
 				}
-				expunge(true);
+				if (expunge(true) == false) {
+					no(tag, "MOVE expunge failed");
+					return true;
+				}
 			}
-			send_line(tag + " OK [COPYUID " + mailbox.uid_validity(target) + " " + String.join(",", source_uid_list) + " " + String.join(",", target_uid_list) + "] " + code + " completed");
+			if (source_uid_list.size() == target_uid_list.size() && source_uid_list.isEmpty() == false) {
+				send_line(tag + " OK [COPYUID " + mailbox.uid_validity(target) + " " + String.join(",", source_uid_list) + " " + String.join(",", target_uid_list) + "] " + code + " completed");
+			} else {
+				ok(tag, code + " completed");
+			}
 			return true;
 		}
 
@@ -893,8 +1120,11 @@ public class ImapServer {
 					}
 					refresh();
 					Set<Integer> index_set = new HashSet<Integer>(parse_set(sub_args.trim(), true));
-					expunge_filtered(index_set);
-					ok(tag, "EXPUNGE completed");
+					if (expunge_filtered(index_set)) {
+						ok(tag, "EXPUNGE completed");
+					} else {
+						no(tag, "EXPUNGE failed");
+					}
 					return true;
 				}
 				default: {
@@ -933,15 +1163,15 @@ public class ImapServer {
 			return true;
 		}
 
-		private void expunge(boolean notify) throws IOException {
-			expunge_filtered(null, notify);
+		private boolean expunge(boolean notify) throws IOException {
+			return expunge_filtered(null, notify);
 		}
 
-		private void expunge_filtered(Set<Integer> index_set) throws IOException {
-			expunge_filtered(index_set, true);
+		private boolean expunge_filtered(Set<Integer> index_set) throws IOException {
+			return expunge_filtered(index_set, true);
 		}
 
-		private void expunge_filtered(Set<Integer> index_set, boolean notify) throws IOException {
+		private boolean expunge_filtered(Set<Integer> index_set, boolean notify) throws IOException {
 			refresh();
 			List<Integer> delete_index_list = new ArrayList<Integer>();
 			for (int i = 0; i < mail_list.size(); i++) {
@@ -949,13 +1179,18 @@ public class ImapServer {
 				if (index_set != null && index_set.contains(i) == false) continue;
 				delete_index_list.add(i);
 			}
+			boolean all_ok = true;
 			//後ろから消して番号のずれを避ける（通知はその都度の番号で出す）
 			for (int k = delete_index_list.size() - 1; k >= 0; k--) {
 				int index = delete_index_list.get(k);
-				mailbox.delete_mail(selected_folder, mail_list.get(index).id());
-				if (notify) send_line("* " + (index + 1) + " EXPUNGE");
+				if (mailbox.delete_mail(selected_folder, mail_list.get(index).id())) {
+					if (notify) send_line("* " + (index + 1) + " EXPUNGE");
+				} else {
+					all_ok = false;
+				}
 			}
 			refresh();
+			return all_ok;
 		}
 
 		private void refresh() {
@@ -974,7 +1209,13 @@ public class ImapServer {
 		private String folder_arg(String args) throws IOException {
 			List<Object> token_list = tokenize(args);
 			if (token_list.isEmpty()) return null;
-			return decode_folder_name((String) token_list.get(0));
+			return decode_folder_name(token_string(token_list.get(0)));
+		}
+
+		//トークンを文字列として取り出す（リテラルで来た文字列も受け付ける）
+		private static String token_string(Object token) {
+			if (token instanceof byte[]) return new String((byte[]) token, StandardCharsets.ISO_8859_1);
+			return String.valueOf(token);
 		}
 
 		//フォルダ名は線上でmodified UTF-7（RFC3501）。内部では実名で持ち、入出力で変換する
@@ -1099,6 +1340,8 @@ public class ImapServer {
 			List<Object> token_list = new ArrayList<Object>();
 			StringBuilder current = new StringBuilder();
 			boolean in_quote = false;
+			boolean token_started = false;
+			boolean token_quoted = false;
 			List<Object> stack = token_list;
 			List<List<Object>> stack_list = new ArrayList<List<Object>>();
 			String text = args;
@@ -1123,11 +1366,15 @@ public class ImapServer {
 					}
 					if (c == '"') {
 						in_quote = true;
+						token_started = true;
+						token_quoted = true;
 						i++;
 						continue;
 					}
 					if (c == '(') {
-						flush_token(stack, current);
+						flush_token(stack, current, token_started);
+						token_started = false;
+						token_quoted = false;
 						List<Object> child = new ArrayList<Object>();
 						stack.add(child);
 						stack_list.add(stack);
@@ -1136,26 +1383,40 @@ public class ImapServer {
 						continue;
 					}
 					if (c == ')') {
-						flush_token(stack, current);
+						flush_token(stack, current, token_started);
+						token_started = false;
+						token_quoted = false;
 						if (stack_list.isEmpty() == false) stack = stack_list.remove(stack_list.size() - 1);
 						i++;
 						continue;
 					}
 					if (c == ' ' || c == '\t') {
-						flush_token(stack, current);
+						flush_token(stack, current, token_started);
+						token_started = false;
+						token_quoted = false;
 						i++;
 						continue;
 					}
 					current.append(c);
+					token_started = true;
 					i++;
 				}
-				//行末のリテラル指定 {nn} / {nn+} を処理する
+				//行末のリテラル指定 {nn} / {nn+} を処理する（引用文字列の中身は対象外）
 				String pending = current.toString();
 				java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("\\{(\\d+)(\\+)?\\}$").matcher(pending);
-				if (matcher.find()) {
-					int length = Integer.parseInt(matcher.group(1));
+				if (matcher.find() && token_quoted == false) {
+					long length_long;
+					try {
+						length_long = Long.parseLong(matcher.group(1));
+					} catch (NumberFormatException ex) {
+						throw new IOException("literal too large");
+					}
+					if (length_long > 512L * 1024 * 1024) throw new IOException("literal too large");
+					int length = (int) length_long;
 					boolean plus = matcher.group(2) != null;
 					current.setLength(0);
+					token_started = false;
+					token_quoted = false;
 					if (plus == false) send_line("+ Ready for literal data");
 					byte[] literal = read_exact(length);
 					stack.add(literal);
@@ -1164,14 +1425,15 @@ public class ImapServer {
 					i = 0;
 					continue;
 				}
-				flush_token(stack, current);
+				flush_token(stack, current, token_started);
 				break;
 			}
 			return token_list;
 		}
 
-		private void flush_token(List<Object> stack, StringBuilder current) {
-			if (current.length() > 0) {
+		private void flush_token(List<Object> stack, StringBuilder current, boolean token_started) {
+			//空の引用文字列 "" もトークンとして残す
+			if (token_started) {
 				stack.add(current.toString());
 				current.setLength(0);
 			}
@@ -1180,10 +1442,12 @@ public class ImapServer {
 		private String read_line() throws IOException {
 			ByteArrayOutputStream buffer = new ByteArrayOutputStream();
 			int b;
+			boolean overflow = false;
 			while ((b = in.read()) >= 0) {
 				if (b == '\n') break;
-				if (b != '\r') buffer.write(b);
-				if (buffer.size() > 8192) break;
+				if (b != '\r' && overflow == false) buffer.write(b);
+				//長すぎる行は行末まで読み捨てて、次コマンドとの同期を保つ
+				if (buffer.size() > 1024 * 1024) overflow = true;
 			}
 			if (b < 0 && buffer.size() == 0) return null;
 			return buffer.toString(StandardCharsets.ISO_8859_1);

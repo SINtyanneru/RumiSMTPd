@@ -90,11 +90,51 @@ public class MailParse {
 		if (address_list.isEmpty()) return "NIL";
 		StringBuilder sb = new StringBuilder();
 		sb.append("(");
+		boolean in_group = false;
 		for (String address : address_list) {
-			sb.append(address_structure(address));
+			String piece = address.trim();
+			if (in_group == false) {
+				int colon = group_colon(piece);
+				if (colon >= 0) {
+					//グループアドレス（例: undisclosed-recipients:;）は開始・終了マーカーで表す
+					String label = piece.substring(0, colon).trim();
+					if (label.startsWith("\"") && label.endsWith("\"") && label.length() >= 2) {
+						label = label.substring(1, label.length() - 1);
+					}
+					sb.append("(NIL NIL ").append(nstring(label)).append(" NIL)");
+					in_group = true;
+					piece = piece.substring(colon + 1).trim();
+				}
+			}
+			if (in_group) {
+				if (piece.endsWith(";")) {
+					piece = piece.substring(0, piece.length() - 1).trim();
+					if (piece.isEmpty() == false) sb.append(address_structure(piece));
+					sb.append("(NIL NIL NIL NIL)");
+					in_group = false;
+				} else if (piece.isEmpty() == false) {
+					sb.append(address_structure(piece));
+				}
+				continue;
+			}
+			sb.append(address_structure(piece));
 		}
+		if (in_group) sb.append("(NIL NIL NIL NIL)");
 		sb.append(")");
 		return sb.toString();
+	}
+
+	//グループアドレスのラベル終端（引用の外にあり、@より前にあるコロン）の位置。無ければ-1
+	private static int group_colon(String piece) {
+		boolean in_quote = false;
+		for (int i = 0; i < piece.length(); i++) {
+			char c = piece.charAt(i);
+			if (c == '"') in_quote = in_quote == false;
+			if (in_quote) continue;
+			if (c == '@' || c == '<') return -1;
+			if (c == ':') return i;
+		}
+		return -1;
 	}
 
 	private static List<String> split_addresses(String value) {
@@ -105,8 +145,8 @@ public class MailParse {
 		for (int i = 0; i < value.length(); i++) {
 			char c = value.charAt(i);
 			if (c == '"') in_quote = in_quote == false;
-			if (c == '<') depth++;
-			if (c == '>') depth--;
+			if (in_quote == false && c == '<') depth++;
+			if (in_quote == false && c == '>') depth--;
 			if (c == ',' && in_quote == false && depth == 0) {
 				list.add(current.toString().trim());
 				current.setLength(0);
@@ -150,6 +190,80 @@ public class MailParse {
 	public static String nstring(String value) {
 		if (value == null) return "NIL";
 		return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+	}
+
+	/**
+	 * ヘッダー値のencoded-word（RFC2047）を復号する。復号できない部分はそのまま残す。
+	 */
+	public static String decode_encoded_word(String value) {
+		if (value == null) return null;
+		StringBuilder sb = new StringBuilder();
+		int i = 0;
+		boolean last_encoded = false;
+		while (i < value.length()) {
+			int start = value.indexOf("=?", i);
+			if (start < 0) {
+				sb.append(value.substring(i));
+				break;
+			}
+			int q1 = value.indexOf('?', start + 2);
+			int q2 = q1 < 0 ? -1 : value.indexOf('?', q1 + 1);
+			int end = q2 < 0 ? -1 : value.indexOf("?=", q2 + 1);
+			if (q1 < 0 || q2 < 0 || end < 0) {
+				sb.append(value.substring(i));
+				break;
+			}
+			String between = value.substring(i, start);
+			//encoded-word同士の間の空白は読み飛ばす（RFC2047）
+			if (last_encoded == false || between.isBlank() == false) sb.append(between);
+			String charset_name = value.substring(start + 2, q1);
+			String encoding = value.substring(q1 + 1, q2);
+			String text = value.substring(q2 + 1, end);
+			String decoded = decode_encoded_text(charset_name, encoding, text);
+			if (decoded == null) {
+				sb.append(value, start, end + 2);
+				last_encoded = false;
+			} else {
+				sb.append(decoded);
+				last_encoded = true;
+			}
+			i = end + 2;
+		}
+		return sb.toString();
+	}
+
+	private static String decode_encoded_text(String charset_name, String encoding, String text) {
+		try {
+			java.nio.charset.Charset charset;
+			try {
+				charset = java.nio.charset.Charset.forName(charset_name);
+			} catch (Exception ex) {
+				charset = StandardCharsets.UTF_8;
+			}
+			byte[] bytes;
+			if (encoding.equalsIgnoreCase("B")) {
+				bytes = java.util.Base64.getDecoder().decode(text);
+			} else if (encoding.equalsIgnoreCase("Q")) {
+				java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+				for (int i = 0; i < text.length(); i++) {
+					char c = text.charAt(i);
+					if (c == '_') {
+						buffer.write(' ');
+					} else if (c == '=' && i + 2 < text.length()) {
+						buffer.write(Integer.parseInt(text.substring(i + 1, i + 3), 16));
+						i += 2;
+					} else {
+						buffer.write(c);
+					}
+				}
+				bytes = buffer.toByteArray();
+			} else {
+				return null;
+			}
+			return new String(bytes, charset);
+		} catch (Exception ex) {
+			return null;
+		}
 	}
 
 	//===== MIME解析（IMAP BODYSTRUCTURE / BODY[part]用） =====
@@ -419,9 +533,11 @@ public class MailParse {
 				}
 				embedded_message = true;
 			} else {
-				//単独パートでは1が本文
+				//単独パートでは1が本文。1.MIMEはMIMEヘッダー、1.HEADER等は後段で処理する
 				if (number != 1) return new byte[0];
-				return slice(data, current.body_start, current.body_end);
+				if (rest.equals("MIME")) return slice(data, current.header_start, current.header_start + current.header_length);
+				if (rest.equals("")) return slice(data, current.body_start, current.body_end);
+				break;
 			}
 			if (rest.equals("") || rest.equals("MIME")) {
 				//パート番号だけならパート本文（MIMEヘッダーは含まない）。MIMEならMIMEヘッダーのみ
