@@ -181,7 +181,8 @@ public class Dkim {
 				}
 			}
 			if (found == null) {
-				out.append(canonicalize_header(name, "", header_canon));
+				//存在しないヘッダーはnull文字列として扱う（RFC 6376 5.4: 名前・コロンを含め何も足さない）
+				continue;
 			} else {
 				out.append(canonicalize_header(found.name(), found.raw(), header_canon));
 			}

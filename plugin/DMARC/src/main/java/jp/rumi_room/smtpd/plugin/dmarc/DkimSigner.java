@@ -148,7 +148,8 @@ public class DkimSigner {
 				}
 			}
 			if (found == null) {
-				out.append(Dkim.canonicalize_header(name, "", "relaxed"));
+				//存在しないヘッダーはnull文字列として扱う（RFC 6376 5.4: 何も足さない）
+				continue;
 			} else {
 				out.append(Dkim.canonicalize_header(found[0], found[1], "relaxed"));
 			}
