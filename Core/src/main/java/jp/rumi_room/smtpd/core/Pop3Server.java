@@ -78,6 +78,7 @@ public class Pop3Server {
 		private Mailbox mailbox;
 		private List<MailSummary> mail_list = new ArrayList<MailSummary>();
 		private final Set<Integer> deleted_set = new HashSet<Integer>();
+		private int auth_fail_count;
 
 		Pop3Session(Socket sock, TlsUtil.Mode tls_mode, javax.net.ssl.SSLContext ssl_context) {
 			this.sock = sock;
@@ -139,6 +140,11 @@ public class Pop3Server {
 					return true;
 				}
 				case "USER": {
+					//認証済み（TRANSACTION状態）での再認証は受け付けない（削除マークの持ち越し防止）
+					if (mailbox != null) {
+						send_line(out, "-ERR already authenticated");
+						return true;
+					}
 					if (tls_mode == TlsUtil.Mode.STARTTLS && tls_active == false) {
 						send_line(out, "-ERR TLS required");
 						return true;
@@ -148,12 +154,21 @@ public class Pop3Server {
 					return true;
 				}
 				case "PASS": {
+					if (mailbox != null) {
+						send_line(out, "-ERR already authenticated");
+						return true;
+					}
 					if (user == null) {
 						send_line(out, "-ERR USER first");
 						return true;
 					}
 					MailboxProvider provider = CoreAPI.mailbox_provider;
 					if (provider == null || provider.authenticate(user, arg) == false) {
+						auth_fail_count++;
+						if (auth_fail_count >= 3) {
+							send_line(out, "-ERR too many authentication failures");
+							return false;
+						}
 						send_line(out, "-ERR authentication failed");
 						return true;
 					}
@@ -163,6 +178,7 @@ public class Pop3Server {
 						return true;
 					}
 					mail_list = mailbox.mail_list("INBOX");
+					deleted_set.clear();
 					send_line(out, "+OK mailbox has " + mail_list.size() + " messages");
 					return true;
 				}
