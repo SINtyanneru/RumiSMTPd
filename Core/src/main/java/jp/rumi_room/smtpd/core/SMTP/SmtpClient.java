@@ -80,6 +80,12 @@ public class SmtpClient {
 				}
 
 				Reply ehlo = ehlo(in, out, false);
+				if (ehlo.code >= 400) {
+					result.permanent_refusal = ehlo.code >= 500;
+					result.rcpt_reason.putAll(reason_all(rcpt_list, ehlo.text));
+					close_quiet(socket);
+					return result;
+				}
 				boolean tls_offered = has_extension(ehlo, "STARTTLS");
 
 				if (tls_offered && tls_failed == false) {
@@ -88,12 +94,17 @@ public class SmtpClient {
 					if (starttls.code == 220) {
 						try {
 							SSLSocket tls_socket = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(socket, mx.host(), mx.port(), true);
+							//証明書のホスト名も検証する（検証失敗時は日和見TLSとして平文再試行に回る）
+							javax.net.ssl.SSLParameters params = tls_socket.getSSLParameters();
+							params.setEndpointIdentificationAlgorithm("HTTPS");
+							tls_socket.setSSLParameters(params);
 							tls_socket.setSoTimeout(120 * 1000);
 							tls_socket.startHandshake();
 							socket = tls_socket;
 							in = new BufferedInputStream(socket.getInputStream());
 							out = new BufferedOutputStream(socket.getOutputStream());
 							ehlo = ehlo(in, out, true);
+							if (ehlo.code >= 400) throw new IOException("EHLO after STARTTLS failed: " + ehlo.text);
 						} catch (IOException ex) {
 							//TLSが駄目なら平文でやり直す（日和見TLS）
 							Main.logger.print(SeverityLevel.Warning, "STARTTLS失敗、平文で再接続: " + mx.host() + " " + ex.getMessage());
@@ -238,7 +249,11 @@ public class SmtpClient {
 		try {
 			reply.code = Integer.parseInt(reply.text.substring(0, 3));
 		} catch (Exception ex) {
-			reply.code = 0;
+			//壊れた応答を成功扱いしない（接続エラーとして再試行経路へ）
+			throw new IOException("bad SMTP reply: " + reply.text);
+		}
+		if (reply.code < 200 || reply.code >= 600) {
+			throw new IOException("bad SMTP reply code: " + reply.text);
 		}
 		return reply;
 	}
