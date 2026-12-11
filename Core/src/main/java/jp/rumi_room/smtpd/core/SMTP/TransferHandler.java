@@ -25,8 +25,10 @@ public class TransferHandler {
 
 	private Socket socket;
 	private final String session_id = UUID.randomUUID().toString();
-	private BufferedReader in;
+	private BufferedInputStream in;
 	private BufferedWriter out;
+	//セッション全体の期限（スローロリス対策）
+	private long session_deadline_ms;
 
 	private String helo_domain;
 	private String mail_from;
@@ -34,6 +36,7 @@ public class TransferHandler {
 	private List<String> relay_rcpt_list;
 	private String message_id;
 	private String authenticated_user;
+	private int auth_fail_count;
 	private final boolean submission;
 	private final jp.rumi_room.smtpd.core.TlsUtil.Mode tls_mode;
 	private final javax.net.ssl.SSLContext ssl_context;
@@ -45,7 +48,7 @@ public class TransferHandler {
 		this.tls_mode = tls_mode;
 		this.ssl_context = ssl_context;
 		this.tls_active = tls_mode == jp.rumi_room.smtpd.core.TlsUtil.Mode.TLS;
-		this.in = new BufferedReader(new InputStreamReader(socket.getInputStream(), "ISO-8859-1"));
+		this.in = new BufferedInputStream(socket.getInputStream());
 		this.out = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), "ISO-8859-1"));
 		this.rcpt_list = new ArrayList<String>();
 		this.relay_rcpt_list = new ArrayList<String>();
@@ -53,13 +56,18 @@ public class TransferHandler {
 
 	public void start() throws IOException {
 		socket.setSoTimeout(5 * 60 * 1000);
+		session_deadline_ms = System.currentTimeMillis() + 30 * 60 * 1000L;
 
 		fire_connect();
 		try {
 			send("220 ESMTP RumiSMTPd zhunbi okke-");
 
 			String line;
-			while ((line = in.readLine()) != null) {
+			while ((line = read_line()) != null) {
+				if (System.currentTimeMillis() > session_deadline_ms) {
+					send("421 4.4.2 Session timeout");
+					return;
+				}
 				if (line.length() > MAX_LINE) {
 					send("500 Line too long");
 					continue;
@@ -97,7 +105,7 @@ public class TransferHandler {
 						}
 						send("220 2.0.0 Ready to start TLS");
 						socket = jp.rumi_room.smtpd.core.TlsUtil.upgrade(socket, ssl_context);
-						this.in = new BufferedReader(new InputStreamReader(socket.getInputStream(), "ISO-8859-1"));
+						this.in = new BufferedInputStream(socket.getInputStream());
 						this.out = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), "ISO-8859-1"));
 						tls_active = true;
 						//TLS開始前の状態は捨てる（RFC 3207）
@@ -153,6 +161,25 @@ public class TransferHandler {
 			fire_disconnect();
 			socket.close();
 		}
+	}
+
+	/**
+	 * 1行読む（上限超過分は読み捨てる。無制限にメモリへ溜めない）。
+	 * 戻り値の長さがMAX_LINEを超えていれば上限超過（呼び出し側で判定する）。
+	 */
+	private String read_line() throws IOException {
+		StringBuilder sb = new StringBuilder();
+		boolean any = false;
+		int b;
+		while ((b = in.read()) >= 0) {
+			any = true;
+			if (b == '\n') break;
+			if (sb.length() <= MAX_LINE + 1) sb.append((char) b);
+		}
+		if (any == false) return null;
+		String line = sb.toString();
+		if (line.endsWith("\r")) line = line.substring(0, line.length() - 1);
+		return line;
 	}
 
 	/**
@@ -231,7 +258,11 @@ public class TransferHandler {
 		SMTPMailFromEvent event = new SMTPMailFromEvent(session_id, addr, helo_domain, remote_ip());
 		fire_mail_from(event);
 		if (event.is_denied()) {
-			send("550 5.7.1 " + event.deny_reason());
+			send("550 5.7.1 " + sanitize_reply(event.deny_reason()));
+			return;
+		}
+		if (event.is_temp_failed()) {
+			send("451 4.7.0 " + sanitize_reply(event.tempfail_reason()));
 			return;
 		}
 
@@ -280,6 +311,15 @@ public class TransferHandler {
 			return;
 		}
 
+		if (rcpt_list.size() + relay_rcpt_list.size() >= 100) {
+			send("452 4.5.3 Too many recipients");
+			return;
+		}
+		if (rcpt_list.contains(addr) || relay_rcpt_list.contains(addr)) {
+			send("250 OK");
+			return;
+		}
+
 		boolean ok;
 		try {
 			ok = provider.prepare_receive(addr, message_id);
@@ -319,9 +359,15 @@ public class TransferHandler {
 		boolean too_long = false;
 		boolean too_big = false;
 		boolean terminated = false;
+		long data_deadline_ms = System.currentTimeMillis() + 30 * 60 * 1000L;
 		try (BufferedOutputStream file_out = new BufferedOutputStream(new FileOutputStream(tmp))) {
 			String line;
-			while ((line = in.readLine()) != null) {
+			while ((line = read_line()) != null) {
+				if (System.currentTimeMillis() > data_deadline_ms) {
+					tmp.delete();
+					send("421 4.4.2 DATA timeout");
+					return false;
+				}
 				if (line.length() > MAX_LINE) {
 					//上限超過の行があっても"."までは読み切ってから断る
 					too_long = true;
@@ -371,12 +417,12 @@ public class TransferHandler {
 		fire_data_end(data_end_event);
 		if (data_end_event.is_denied()) {
 			reset_transaction();
-			send("550 5.7.1 " + data_end_event.deny_reason());
+			send("550 5.7.1 " + sanitize_reply(data_end_event.deny_reason()));
 			return true;
 		}
 		if (data_end_event.is_temp_failed()) {
 			reset_transaction();
-			send("451 4.7.0 " + data_end_event.tempfail_reason());
+			send("451 4.7.0 " + sanitize_reply(data_end_event.tempfail_reason()));
 			return true;
 		}
 		data = data_end_event.data();
@@ -421,7 +467,11 @@ public class TransferHandler {
 
 			//メールボックス提供プラグインへ先に渡す（保存の責任があるため）
 			Plugin provider_plugin = CoreAPI.plugin_table.get(CoreAPI.mailbox_provider_id);
-			if (provider_plugin != null && provider_plugin.smtp_event_listener().isPresent()) {
+			if (provider_plugin == null || provider_plugin.smtp_event_listener().isEmpty()) {
+				//保存先が無いのに250で受けて捨てない
+				Main.logger.print(SeverityLevel.Error, "メールボックス提供プラグインがありません");
+				delivered = false;
+			} else {
 				try {
 					provider_plugin.smtp_event_listener().get().on_receive(event);
 				} catch (Exception ex) {
@@ -447,6 +497,11 @@ public class TransferHandler {
 	}
 
 	private void handle_auth(String[] parts) throws IOException {
+		//STARTTLSサーバーではTLS開始前に認証を受けない（平文パスワードを晒さない）
+		if (tls_mode == jp.rumi_room.smtpd.core.TlsUtil.Mode.STARTTLS && tls_active == false) {
+			send("530 5.7.0 Must issue a STARTTLS command first");
+			return;
+		}
 		MailboxProvider provider = CoreAPI.mailbox_provider;
 		if (provider == null) {
 			send("502 AUTH is not available");
@@ -471,7 +526,7 @@ public class TransferHandler {
 				encoded = parts[2];
 			} else {
 				send("334 ");
-				encoded = in.readLine();
+				encoded = read_line();
 				if (encoded == null) return;
 			}
 			if (encoded.equals("*")) {
@@ -499,7 +554,7 @@ public class TransferHandler {
 				encoded_user = parts[2];
 			} else {
 				send("334 VXNlcm5hbWU6");
-				encoded_user = in.readLine();
+				encoded_user = read_line();
 				if (encoded_user == null) return;
 			}
 			if (encoded_user.equals("*")) {
@@ -507,7 +562,7 @@ public class TransferHandler {
 				return;
 			}
 			send("334 UGFzc3dvcmQ6");
-			String encoded_pass = in.readLine();
+			String encoded_pass = read_line();
 			if (encoded_pass == null) return;
 			if (encoded_pass.equals("*")) {
 				send("501 Authentication cancelled");
@@ -537,8 +592,21 @@ public class TransferHandler {
 			authenticated_user = username;
 			send("235 Authentication successful");
 		} else {
+			auth_fail_count++;
+			if (auth_fail_count >= 3) {
+				send("421 4.7.0 Too many authentication failures");
+				throw new IOException("auth failure limit");
+			}
 			send("535 Authentication failed");
 		}
+	}
+
+	//応答文へのCRLF注入を防ぐ（プラグイン由来の理由文を1行に潰す）
+	private String sanitize_reply(String text) {
+		if (text == null) return "Message rejected";
+		String cleaned = text.replaceAll("[\r\n]+", " ").trim();
+		if (cleaned.length() > 200) cleaned = cleaned.substring(0, 200);
+		return cleaned.isEmpty() ? "Message rejected" : cleaned;
 	}
 
 	private String remote_ip() {
@@ -552,9 +620,12 @@ public class TransferHandler {
 			try {
 				plugin.smtp_event_listener().get().on_mail_from(event);
 			} catch (Exception ex) {
+				//判定プラグインの例外を素通しにしない（451で再送させる）
 				ex.printStackTrace();
 				Main.logger.print(SeverityLevel.Error, "MAIL FROMイベントでエラー: " + plugin.id());
+				event.tempfail("Temporary failure, try again later");
 			}
+			if (event.is_denied() || event.is_temp_failed()) break;
 		}
 	}
 
@@ -564,8 +635,10 @@ public class TransferHandler {
 			try {
 				plugin.smtp_event_listener().get().on_data_end(event);
 			} catch (Exception ex) {
+				//判定プラグインの例外で配送を素通しにしない（451で再送させる。ecf1330の残り）
 				ex.printStackTrace();
 				Main.logger.print(SeverityLevel.Error, "DATA終端イベントでエラー: " + plugin.id());
+				event.tempfail("Temporary failure, try again later");
 			}
 			//拒否・一時失敗が決まったら残りのプラグインへは回さない
 			if (event.is_denied() || event.is_temp_failed()) break;

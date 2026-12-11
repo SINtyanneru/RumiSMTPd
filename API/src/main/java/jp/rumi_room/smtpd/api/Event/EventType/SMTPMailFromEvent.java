@@ -13,6 +13,8 @@ public class SMTPMailFromEvent {
 
 	private boolean denied;
 	private String deny_reason;
+	private boolean temp_failed;
+	private String tempfail_reason;
 
 	public SMTPMailFromEvent(String session_id, String mail_from, String helo_domain, String remote_ip) {
 		this.session_id = session_id;
@@ -42,5 +44,25 @@ public class SMTPMailFromEvent {
 
 	public String deny_reason() {
 		return deny_reason;
+	}
+
+	/**
+	 * このMAIL FROMを一時失敗にする（451。判定できなかった場合に使う）
+	 */
+	public void tempfail() {
+		tempfail("Temporary failure, try again later");
+	}
+
+	public void tempfail(String reason) {
+		temp_failed = true;
+		tempfail_reason = reason;
+	}
+
+	public boolean is_temp_failed() {
+		return temp_failed;
+	}
+
+	public String tempfail_reason() {
+		return tempfail_reason;
 	}
 }
