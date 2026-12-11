@@ -67,10 +67,19 @@ public class DkimSigner {
 		//署名対象にするヘッダー（存在するものだけ。Fromは必須）
 		String[] candidate_list = { "From", "To", "Subject", "Date", "Message-ID", "MIME-Version", "Content-Type", "Reply-To", "Cc" };
 		String head_text = new String(data, StandardCharsets.ISO_8859_1);
+		//ヘッダー部だけを見る（本文中の行に誤爆しない。巨大メールでの全量変換も避ける）
+		int head_end = head_text.indexOf("\r\n\r\n");
+		if (head_end < 0) head_end = head_text.indexOf("\n\n");
+		if (head_end >= 0) head_text = head_text.substring(0, head_end);
 		for (String name : candidate_list) {
 			if (has_header(head_text, name)) header_name_list.add(name.toLowerCase());
 		}
-		if (header_name_list.contains("from") == false) header_name_list.add(0, "from");
+		if (header_name_list.contains("from") == false) {
+			//Fromの無いメールに有効なDKIM署名は付けられない（黙って無署名にもしない）
+			throw new IllegalStateException("From header missing");
+		}
+		//Fromを二重に挙げてoversigningする（後からFromを足す改竄で署名が壊れるようにする）
+		header_name_list.add(0, "from");
 
 		byte[] body = Dkim.extract_body(data);
 		byte[] canon_body = Dkim.canonicalize_body(body, "relaxed");

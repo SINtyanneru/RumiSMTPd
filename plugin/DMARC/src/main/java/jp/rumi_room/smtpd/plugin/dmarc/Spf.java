@@ -472,7 +472,11 @@ public class Spf {
 			digits.append(inside.charAt(pos));
 			pos++;
 		}
-		if (digits.length() > 0) take = Integer.parseInt(digits.toString());
+		if (digits.length() > 0) {
+			//桁数が大きすぎる変換子はpermerror（NumberFormatExceptionで落とさない）
+			if (digits.length() > 3) return null;
+			take = Integer.parseInt(digits.toString());
+		}
 		boolean reverse = false;
 		if (pos < inside.length() && inside.charAt(pos) == 'r') {
 			reverse = true;

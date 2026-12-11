@@ -41,6 +41,40 @@ public class SMTPDataEndEvent {
 	 * ヘッダーを名前で引く（大文字小文字は区別しない）。無ければnull。
 	 * 折り返されたヘッダーは1行に繋いで返す。
 	 */
+	/**
+	 * ヘッダーを名前で全部引く（同名ヘッダーの個数確認用。Fromの重複検出など）
+	 */
+	public java.util.List<String> header_list(String name) {
+		java.util.List<String> out = new java.util.ArrayList<String>();
+		String text = new String(data, StandardCharsets.ISO_8859_1);
+		int end = text.indexOf("\r\n\r\n");
+		if (end < 0) end = text.length();
+		String[] line_list = text.substring(0, end).split("\r\n");
+		String current_name = null;
+		StringBuilder current_value = null;
+		for (String line : line_list) {
+			if (line.startsWith(" ") || line.startsWith("\t")) {
+				if (current_value != null) current_value.append(" ").append(line.trim());
+				continue;
+			}
+			if (current_name != null && current_name.equalsIgnoreCase(name)) {
+				out.add(current_value.toString().trim());
+			}
+			int colon = line.indexOf(':');
+			if (colon < 0) {
+				current_name = null;
+				current_value = null;
+				continue;
+			}
+			current_name = line.substring(0, colon);
+			current_value = new StringBuilder(line.substring(colon + 1).trim());
+		}
+		if (current_name != null && current_name.equalsIgnoreCase(name)) {
+			out.add(current_value.toString().trim());
+		}
+		return out;
+	}
+
 	public String header(String name) {
 		String text = new String(data, StandardCharsets.ISO_8859_1);
 		int end = text.indexOf("\r\n\r\n");
@@ -121,6 +155,7 @@ public class SMTPDataEndEvent {
 	 * 配送される本文を差し替える
 	 */
 	public void replace_data(byte[] new_data) {
+		if (new_data == null) throw new IllegalArgumentException("replace_data: null");
 		data = new_data;
 	}
 
@@ -128,6 +163,7 @@ public class SMTPDataEndEvent {
 	 * 配送先フォルダを指定する（既定はINBOX）
 	 */
 	public void set_folder(String folder) {
+		if (folder == null || folder.isEmpty()) throw new IllegalArgumentException("set_folder: empty");
 		this.folder = folder;
 	}
 

@@ -64,13 +64,26 @@ public class SendQueue {
 	 * @return 入れられたらtrue
 	 */
 	public static boolean enqueue(String from, List<String> rcpt_list, byte[] data) {
-		//署名プラグインがあれば投入時に署名する（失敗したら無署名で送る）
+		//meta形式（行区切り・|区切り）を壊すアドレスは受け付けない
+		if (from == null || from.contains("\n") || from.contains("\r") || from.contains("|")) {
+			Main.logger.print(SeverityLevel.Error, "送信キューの差出人が不正です");
+			return false;
+		}
+		for (String rcpt : rcpt_list) {
+			if (rcpt == null || rcpt.contains("\n") || rcpt.contains("\r") || rcpt.contains("|")) {
+				Main.logger.print(SeverityLevel.Error, "送信キューの宛先が不正です");
+				return false;
+			}
+		}
+		//署名プラグインがあれば投入時に署名する（失敗したら投入自体を失敗させ、送信側へ451を返す）
 		if (CoreAPI.signer != null) {
 			try {
 				data = CoreAPI.signer.sign(from, data);
+				if (data == null) throw new IllegalStateException("signer returned null");
 			} catch (Exception ex) {
 				ex.printStackTrace();
-				Main.logger.print(SeverityLevel.Error, "署名に失敗（無署名で送信）: " + ex.getMessage());
+				Main.logger.print(SeverityLevel.Error, "署名に失敗: " + ex.getMessage());
+				return false;
 			}
 		}
 
@@ -210,11 +223,26 @@ public class SendQueue {
 					}
 				}
 			}
-			if (message.from == null) return null;
-			if (Files.exists(QUEUE_DIR.resolve(message.id + ".eml")) == false) return null;
+			if (message.from == null) throw new IllegalStateException("from missing");
+			if (Files.exists(QUEUE_DIR.resolve(message.id + ".eml")) == false) throw new IllegalStateException("eml missing");
+			//不明な状態値は失敗として扱い、無言で消えないようにする
+			for (Map.Entry<String, String> entry : message.rcpt_state.entrySet()) {
+				String state = entry.getValue();
+				if (state.equals(STATE_PENDING) == false && state.equals(STATE_DONE) == false && state.equals(STATE_FAILED) == false) {
+					entry.setValue(STATE_FAILED);
+					message.rcpt_reason.put(entry.getKey(), "corrupt queue state");
+				}
+			}
 			return message;
 		} catch (Exception ex) {
+			//読めないmetaを無言で滞留させない（.badへ退避して可視化する）
 			ex.printStackTrace();
+			Main.logger.print(SeverityLevel.Error, "送信キューのmetaが読めません: " + path);
+			try {
+				Files.move(path, path.resolveSibling(path.getFileName().toString() + ".bad"), StandardCopyOption.REPLACE_EXISTING);
+			} catch (IOException ex2) {
+				ex2.printStackTrace();
+			}
 			return null;
 		}
 	}

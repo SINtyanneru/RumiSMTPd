@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.Hashtable;
 import java.util.List;
 
+import javax.naming.NameNotFoundException;
 import javax.naming.directory.Attribute;
 import javax.naming.directory.Attributes;
 import javax.naming.directory.DirContext;
@@ -55,14 +56,19 @@ public class MxResolver {
 					for (String[] field_list : record_list) {
 						String host = field_list[1];
 						if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
+						//Null MX（RFC 7505: "0 ."）はメールを受け付けない宣言なので恒久失敗
+						if (host.isEmpty()) return list;
 						list.add(new MxHost(host, 25));
 					}
 				}
 			} finally {
 				ctx.close();
 			}
+		} catch (NameNotFoundException ex) {
+			//ドメイン自体が無い → 恒久失敗（空リストを返す）
+			return list;
 		} catch (Exception ex) {
-			//MXが引けなければ下のフォールバックへ
+			//DNS一時エラー等は下のフォールバックへ（接続失敗として再試行される）
 		}
 
 		if (list.isEmpty()) {

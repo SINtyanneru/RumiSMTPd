@@ -78,8 +78,10 @@ public class Main {
 		try {
 			load_plugin();
 		} catch (IOException ex) {
+			//プラグイン無しで劣化起動しない（DMARC・メールボックス無しで受け付けてしまうため）
 			ex.printStackTrace();
 			logger.print(SeverityLevel.Error, "プラグイン読み込みエラー");
+			System.exit(1);
 		}
 
 		logger.print(SeverityLevel.Ok, "ﾌﾟﾗｸﾞｲﾝを初期化しました");
@@ -130,6 +132,7 @@ public class Main {
 		try {
 			//全ディレクトリ走査
 			for (Path path : stream) {
+				if (Files.isDirectory(path) == false) continue;
 				//jarファイルを見つけてくる
 				Optional<Path> jar_path = get_any_jar(path);
 				if (jar_path.isEmpty()) continue;
@@ -144,7 +147,10 @@ public class Main {
 					jar.close();
 				}
 
-				if (main_class_name.isEmpty()) continue;
+				if (main_class_name.isEmpty()) {
+					logger.print(SeverityLevel.Error, "ﾌﾟﾗｸﾞｲﾝの読み込みに失敗: " + jar_path.get() + " -> Main-Classがありません。");
+					System.exit(1);
+				}
 
 				//jarを読み込んでメインクラスを実行
 				URLClassLoader loader = new URLClassLoader(new URL[] { jar_path.get().toFile().toURI().toURL() }, Main.class.getClassLoader());
@@ -152,14 +158,17 @@ public class Main {
 					Object main_class_obj = loader.loadClass(main_class_name.get()).getDeclaredConstructor().newInstance();
 					if ((main_class_obj instanceof PluginEntryPoint) == false) {
 						logger.print(SeverityLevel.Error, "ﾌﾟﾗｸﾞｲﾝの読み込みに失敗: " + jar_path.get() + " -> ﾒｲﾝｸﾗｽがPluginEntryPointではありません。");
-						continue;
+						System.exit(1);
 					}
 
 					//プラグイン起動
 					PluginEntryPoint entry = (PluginEntryPoint) main_class_obj;
 					CoreAPI.loading_plugin_directory = path;
-					entry.start();
-					CoreAPI.loading_plugin_directory = null;
+					try {
+						entry.start();
+					} finally {
+						CoreAPI.loading_plugin_directory = null;
+					}
 
 					logger.print(SeverityLevel.Ok, "ﾌﾟﾗｸﾞｲﾝを読み込みました: " + jar_path.get());
 
@@ -178,6 +187,7 @@ public class Main {
 				} catch (Exception ex) {
 					ex.printStackTrace();
 					logger.print(SeverityLevel.Error, "ﾌﾟﾗｸﾞｲﾝの読み込みに失敗: " + jar_path.get());
+					System.exit(1);
 				}
 			}
 		} finally {
@@ -193,8 +203,11 @@ public class Main {
 		DirectoryStream<Path> stream = Files.newDirectoryStream(dir, "*.jar");
 		try {
 			for (Path path : stream) {
+				if (jar_path != null) {
+					//古いjarと新しいjarが混ざると不定のものを掴むため、曖昧な配置はエラーにする
+					throw new IOException("プラグインディレクトリにjarが複数あります: " + dir);
+				}
 				jar_path = path;
-				break;
 			}
 		} finally {
 			stream.close();

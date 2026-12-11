@@ -1050,6 +1050,11 @@ public class ImapServer {
 				no(tag, "no mailbox selected");
 				return true;
 			}
+			//EXAMINE（読み取り専用）ではMOVEで移動元を消せない
+			if (move && read_only) {
+				no(tag, "mailbox is read-only");
+				return true;
+			}
 			refresh();
 			List<Object> token_list = tokenize(args);
 			if (token_list.size() < 2) {

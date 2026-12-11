@@ -41,8 +41,18 @@ public class DeliveryWorker {
 					try {
 						deliver_message(message);
 					} catch (Exception ex) {
+						//例外で試行回数が進まないと10秒間隔で無限再試行になるため、回数を進めて間隔を空ける
 						ex.printStackTrace();
 						Main.logger.print(SeverityLevel.Error, "配送処理でエラー: " + message.id);
+						try {
+							message.attempts++;
+							long interval = RETRY_BASE_MS << Math.min(message.attempts - 1, 10);
+							if (interval > RETRY_MAX_MS) interval = RETRY_MAX_MS;
+							message.next_try = System.currentTimeMillis() + interval;
+							SendQueue.save_meta(message);
+						} catch (Exception ex2) {
+							ex2.printStackTrace();
+						}
 					}
 				}
 			} catch (Exception ex) {

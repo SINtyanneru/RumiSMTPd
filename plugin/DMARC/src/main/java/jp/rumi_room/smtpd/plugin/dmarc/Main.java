@@ -55,6 +55,21 @@ public class Main implements PluginEntryPoint{
 		e.replace_data(stamped.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
 	}
 
+	//ドメインの最低限の構文検証（空ラベル・空白・制御文字を弾く）
+	private boolean is_valid_domain(String domain) {
+		if (domain.isEmpty() || domain.length() > 253) return false;
+		for (String label : domain.split("\\.", -1)) {
+			if (label.isEmpty() || label.length() > 63) return false;
+			if (label.startsWith("-") || label.endsWith("-")) return false;
+			for (int i = 0; i < label.length(); i++) {
+				char c = label.charAt(i);
+				boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+				if (ok == false) return false;
+			}
+		}
+		return true;
+	}
+
 	private String strip_own_authentication_results(String data_text, String host) {
 		int split = data_text.indexOf("\r\n\r\n");
 		int split_len = 4;
@@ -70,14 +85,22 @@ public class Main implements PluginEntryPoint{
 
 		StringBuilder out = new StringBuilder();
 		boolean skipping = false;
-		for (String line : line_list) {
+		for (int i = 0; i < line_list.length; i++) {
+			String line = line_list[i];
 			boolean continuation = line.startsWith(" ") || line.startsWith("\t");
 			if (continuation == false) {
 				skipping = false;
 				int colon = line.indexOf(':');
 				if (colon > 0 && line.substring(0, colon).equalsIgnoreCase("Authentication-Results")) {
-					String value = line.substring(colon + 1).trim().toLowerCase();
-					if (value.startsWith(host.toLowerCase())) skipping = true;
+					//継続行まで集めてunfoldした値で判定する（authserv-idを継続行に隠す回避を防ぐ）
+					StringBuilder value = new StringBuilder(line.substring(colon + 1).trim());
+					for (int j = i + 1; j < line_list.length; j++) {
+						String next = line_list[j];
+						if (next.startsWith(" ") == false && next.startsWith("\t") == false) break;
+						value.append(" ").append(next.trim());
+					}
+					String authserv = value.toString().split("[;\\s]", 2)[0];
+					if (authserv.equalsIgnoreCase(host)) skipping = true;
 				}
 			}
 			if (skipping == false) out.append(line).append("\r\n");
@@ -88,6 +111,8 @@ public class Main implements PluginEntryPoint{
 
 	@Override
 	public void start() {
+		//PSL初期化を起動時に済ませる（失敗したらプラグイン起動を落とす）
+		OrgDomain.init();
 		SMTPd.regist_plugin(
 			ID,
 			Optional.of(new SMTPEventListener() {
@@ -117,7 +142,14 @@ public class Main implements PluginEntryPoint{
 
 				@Override
 				public void on_data_end(SMTPDataEndEvent e) {
+					//Fromが複数あるメールはDMARC判定をすり抜けられるため拒否する（RFC 7489: Fromは1つ）
+					if (e.header_list("From").size() != 1) {
+						SMTPd.log_print_info(ID, "DMARC fail (From header count != 1)");
+						e.deny("Invalid From header");
+						return;
+					}
 					String from_domain = Dmarc.extract_from_domain(e.header("From"));
+					if (from_domain != null && is_valid_domain(from_domain) == false) from_domain = null;
 					Spf.Outcome spf = spf_by_session.get(e.session_id);
 					java.util.List<Dkim.VerifyResult> dkim_list = Dkim.verify(e.data());
 					for (Dkim.VerifyResult dkim : dkim_list) {
@@ -210,6 +242,11 @@ public class Main implements PluginEntryPoint{
 						+ Base64.getMimeEncoder(64, new byte[] { '\n' }).encodeToString(key.getEncoded())
 						+ "\n-----END PRIVATE KEY-----\n";
 					Files.writeString(key_path, pem);
+					try {
+						Files.setPosixFilePermissions(key_path, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+					} catch (Exception ex) {
+						//POSIX権限が使えない環境では既定のまま
+					}
 					public_base64 = Base64.getEncoder().encodeToString(pair.getPublic().getEncoded());
 					SMTPd.log_print_ok(ID, "DKIM鍵を生成しました: " + entry.key_path());
 				}
@@ -235,8 +272,8 @@ public class Main implements PluginEntryPoint{
 					try {
 						return signer.sign(data);
 					} catch (Exception ex) {
-						ex.printStackTrace();
-						return data;
+						//署名失敗を無署名送信に化けさせない（SendQueueが451にする）
+						throw new RuntimeException("DKIM sign failed", ex);
 					}
 				}
 			});
@@ -245,8 +282,10 @@ public class Main implements PluginEntryPoint{
 				return;
 			}
 		} catch (Exception ex) {
+			//DKIM設定があるのに署名できない状態で劣化起動しない
 			ex.printStackTrace();
 			SMTPd.log_print_failed(ID, "DKIM署名の初期化に失敗: " + ex.getMessage());
+			throw new RuntimeException("DKIM signer init failed", ex);
 		}
 	}
 
