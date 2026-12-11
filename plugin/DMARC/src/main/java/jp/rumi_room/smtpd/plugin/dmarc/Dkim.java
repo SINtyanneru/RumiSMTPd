@@ -25,6 +25,9 @@ public class Dkim {
 	/**
 	 * メールデータ内のDKIM-Signatureをすべて検証する
 	 */
+	//検証する署名数の上限（DNS増幅・CPU消費の防止）
+	private final static int MAX_SIGNATURES = 5;
+
 	public static List<VerifyResult> verify(byte[] data) {
 		List<VerifyResult> out = new ArrayList<VerifyResult>();
 		List<Header> header_list = parse_header_list(data);
@@ -32,6 +35,7 @@ public class Dkim {
 
 		for (Header header : header_list) {
 			if (header.name().equalsIgnoreCase("DKIM-Signature") == false) continue;
+			if (out.size() >= MAX_SIGNATURES) break;
 			out.add(verify_one(header, header_list, body));
 		}
 		if (out.isEmpty()) out.add(new VerifyResult(Result.NONE, null, null, false, "no signature"));
@@ -44,9 +48,27 @@ public class Dkim {
 		String selector = tag(value, "s");
 		if (domain == null || selector == null) return fail(domain, selector, false, "missing d/s");
 
+		//v=1でなければ無効（RFC 6376 6.1.1）
+		if ("1".equals(tag(value, "v")) == false) return fail(domain, selector, false, "bad v tag");
+
 		String algo = tag(value, "a");
-		if (algo == null) algo = "rsa-sha256";
+		if (algo == null) return fail(domain, selector, false, "missing a tag");
 		algo = algo.toLowerCase();
+
+		//q=はdns/txt以外は無効
+		String q = tag(value, "q");
+		if (q != null && q.equalsIgnoreCase("dns/txt") == false) return fail(domain, selector, false, "unsupported q tag");
+
+		//i=のドメインはd=のサブドメイン（または同一）でなければ無効
+		String i_tag = tag(value, "i");
+		if (i_tag != null) {
+			int at = i_tag.lastIndexOf('@');
+			String i_domain = at >= 0 ? i_tag.substring(at + 1).trim().toLowerCase() : "";
+			String d_lower = domain.toLowerCase();
+			if (i_domain.equals(d_lower) == false && i_domain.endsWith("." + d_lower) == false) {
+				return fail(domain, selector, false, "i domain mismatch");
+			}
+		}
 		if (algo.equals("rsa-sha256") == false && algo.equals("ed25519-sha256") == false) {
 			return fail(domain, selector, false, "unsupported algorithm: " + algo);
 		}
@@ -58,12 +80,29 @@ public class Dkim {
 			String[] part_list = canon.toLowerCase().split("/", -1);
 			header_canon = part_list[0].trim();
 			if (part_list.length >= 2) body_canon = part_list[1].trim();
+			//未知の正規化方式を黙ってsimple扱いしない
+			if ((header_canon.equals("simple") == false && header_canon.equals("relaxed") == false)
+				|| (body_canon.equals("simple") == false && body_canon.equals("relaxed") == false)) {
+				return fail(domain, selector, false, "unsupported canonicalization: " + canon);
+			}
 		}
 
 		String bh = tag(value, "bh");
 		String b = tag(value, "b");
 		String h = tag(value, "h");
 		if (bh == null || b == null || h == null) return fail(domain, selector, false, "missing bh/b/h");
+
+		//必須タグの重複は不正な署名（RFC 6376 3.2: 重複タグはpermfail）
+		for (String name : new String[] { "v", "a", "c", "d", "s", "bh", "b", "h" }) {
+			if (tag_count(value, name) > 1) return fail(domain, selector, false, "duplicate tag: " + name);
+		}
+
+		//h=にFromが無い署名は無効（RFC 6376 5.4: Fromは署名必須。無いとDMARCをすり抜けられる）
+		boolean from_signed = false;
+		for (String name_raw : h.split(":", -1)) {
+			if (name_raw.trim().equalsIgnoreCase("From")) from_signed = true;
+		}
+		if (from_signed == false) return fail(domain, selector, false, "From not signed");
 
 		//有効期限
 		String x = tag(value, "x");
@@ -75,13 +114,14 @@ public class Dkim {
 			}
 		}
 
-		//公開鍵の取得
-		PublicKey key = fetch_key(selector, domain, algo);
-		if (key == null) {
+		//公開鍵の取得（testing判定も同じ取得結果から行う）
+		KeyResult key_result = fetch_key(selector, domain, algo);
+		if (key_result == null) {
 			if (DNS.last_lookup_error()) return new VerifyResult(Result.TEMPERROR, domain, selector, false, "key fetch error");
 			return fail(domain, selector, false, "key not found or revoked");
 		}
-		boolean testing = is_testing_key(selector, domain);
+		PublicKey key = key_result.key();
+		boolean testing = key_result.testing();
 
 		//本文ハッシュ
 		try {
@@ -119,7 +159,9 @@ public class Dkim {
 		return new VerifyResult(Result.FAIL, domain, selector, testing, detail);
 	}
 
-	private static PublicKey fetch_key(String selector, String domain, String algo) {
+	private record KeyResult(PublicKey key, boolean testing) {}
+
+	private static KeyResult fetch_key(String selector, String domain, String algo) {
 		List<String> txt_list = DNS.get_txt_joined(selector + "._domainkey." + domain);
 		for (String txt : txt_list) {
 			String p = tag(txt, "p");
@@ -128,27 +170,43 @@ public class Dkim {
 			if (k == null) k = "rsa";
 			k = k.toLowerCase().trim();
 			try {
-				byte[] spki = Base64.getDecoder().decode(strip_wsp(p));
-				X509EncodedKeySpec spec = new X509EncodedKeySpec(spki);
+				byte[] decoded = Base64.getDecoder().decode(strip_wsp(p));
 				if (algo.equals("ed25519-sha256")) {
 					if (k.equals("ed25519") == false) continue;
-					return KeyFactory.getInstance("Ed25519").generatePublic(spec);
+					//Ed25519のp=はSPKIでなく生の32バイト公開鍵（RFC 8463）
+					if (decoded.length != 32) continue;
+					boolean x_odd = (decoded[31] & 0x80) != 0;
+					java.security.spec.EdECPublicKeySpec spec = new java.security.spec.EdECPublicKeySpec(
+						java.security.spec.NamedParameterSpec.ED25519,
+						new java.security.spec.EdECPoint(x_odd, new java.math.BigInteger(1, reverse_bytes(decoded))));
+					return new KeyResult(KeyFactory.getInstance("Ed25519").generatePublic(spec), is_testing(txt));
 				}
 				if (k.equals("rsa") == false) continue;
-				return KeyFactory.getInstance("RSA").generatePublic(spec);
+				PublicKey key = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(decoded));
+				//1024bit未満のRSA鍵の署名は有効とみなさない（RFC 8301）。巨大鍵はCPU消費防止のため上限も付ける
+				int bits = ((java.security.interfaces.RSAPublicKey) key).getModulus().bitLength();
+				if (bits < 1024 || bits > 4096) continue;
+				return new KeyResult(key, is_testing(txt));
 			} catch (Exception ex) {
-				return null;
+				//壊れたレコードは次のTXTを試す
+				continue;
 			}
 		}
 		return null;
 	}
 
-	private static boolean is_testing_key(String selector, String domain) {
-		for (String txt : DNS.get_txt_joined(selector + "._domainkey." + domain)) {
-			String t = tag(txt, "t");
-			if (t != null && t.contains("y")) return true;
-		}
-		return false;
+	//EdECPointはリトルエンディアンのy座標をビッグエンディアンBigIntegerで受けるため反転する
+	private static byte[] reverse_bytes(byte[] in) {
+		byte[] out = new byte[in.length];
+		for (int i = 0; i < in.length; i++) out[i] = in[in.length - 1 - i];
+		//符号ビット（x座標の符号）は最上位バイトの最上位ビットなので落とす
+		out[0] = (byte) (out[0] & 0x7f);
+		return out;
+	}
+
+	private static boolean is_testing(String txt) {
+		String t = tag(txt, "t");
+		return t != null && t.contains("y");
 	}
 
 	/**
@@ -157,6 +215,10 @@ public class Dkim {
 	static byte[] build_signed_data(List<Header> header_list, Header sig_header, String h, String header_canon) {
 		StringBuilder out = new StringBuilder();
 		boolean[] used = new boolean[header_list.size()];
+		//検証対象のDKIM-Signature自身はh=の選択対象にしない（RFC 6376 5.4）
+		for (int i = 0; i < header_list.size(); i++) {
+			if (header_list.get(i) == sig_header) used[i] = true;
+		}
 
 		for (String name_raw : h.split(":", -1)) {
 			String name = name_raw.trim();
@@ -197,7 +259,9 @@ public class Dkim {
 			int end = semi < 0 ? raw_value.length() : semi;
 			String part = raw_value.substring(i, end);
 			String trimmed = part.trim();
-			if (trimmed.startsWith("b=") || trimmed.startsWith("b =")) {
+			int eq_pos = trimmed.indexOf('=');
+			boolean is_b = eq_pos > 0 && trimmed.substring(0, eq_pos).trim().equalsIgnoreCase("b");
+			if (is_b) {
 				int eq = part.indexOf('=');
 				out.append(part.substring(0, eq + 1));
 			} else {
@@ -311,6 +375,17 @@ public class Dkim {
 			}
 		}
 		return null;
+	}
+
+	static int tag_count(String value, String name) {
+		int count = 0;
+		for (String part : value.split(";", -1)) {
+			String trimmed = part.trim();
+			int eq = trimmed.indexOf('=');
+			if (eq < 0) continue;
+			if (trimmed.substring(0, eq).trim().equalsIgnoreCase(name)) count++;
+		}
+		return count;
 	}
 
 	static String strip_wsp(String text) {

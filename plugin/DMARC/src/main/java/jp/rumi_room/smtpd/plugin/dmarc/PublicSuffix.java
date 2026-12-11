@@ -45,7 +45,12 @@ public class PublicSuffix {
 	 * 例: public_suffix("www.example.co.jp") -> "co.jp"
 	 */
 	public String public_suffix(String domain) {
-		String[] label_list = domain.toLowerCase().split("\\.");
+		//空ラベルを含む不正ドメインで範囲外アクセスしない（呼び出し側の構文検証と二重に守る）
+		String[] label_list = domain.toLowerCase(java.util.Locale.ROOT).split("\\.", -1);
+		if (label_list.length == 0) return domain.toLowerCase(java.util.Locale.ROOT);
+		for (String label : label_list) {
+			if (label.isEmpty()) return label_list[label_list.length - 1];
+		}
 
 		//例外ルールが最優先: !city.kawasaki.jp ならサフィックスは kawasaki.jp（例外の左端を1つ外す）
 		for (int i = 0; i < label_list.length; i++) {
@@ -82,11 +87,13 @@ public class PublicSuffix {
 	 */
 	public String organizational_domain(String domain) {
 		String suffix = public_suffix(domain);
-		String lower = domain.toLowerCase();
+		String lower = domain.toLowerCase(java.util.Locale.ROOT);
 		if (lower.equals(suffix)) return null;
-		int label_count = suffix.split("\\.").length;
-		String[] label_list = lower.split("\\.");
-		return join_from(label_list, label_list.length - label_count - 1);
+		int label_count = suffix.split("\\.", -1).length;
+		String[] label_list = lower.split("\\.", -1);
+		int start = label_list.length - label_count - 1;
+		if (start < 0) return null;
+		return join_from(label_list, start);
 	}
 
 	/**
